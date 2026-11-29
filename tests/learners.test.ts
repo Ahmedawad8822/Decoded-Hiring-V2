@@ -376,17 +376,20 @@ test("lastActivityAt is the greatest of enrolment, progress and quiz timestamps"
       correctOptionIds: ["o1"], explanation: "Because.",
     }],
   });
-  await attempt(userId, enrollmentId, quiz.id, lessonIds[0], false, ago(1));
+  // Capture each timestamp once: calling ago() twice can straddle a second.
+  const quizAt = ago(1);
+  await attempt(userId, enrollmentId, quiz.id, lessonIds[0], false, quizAt);
 
   cookieHeader = adminCookie;
   const row = (await listCourseLearners(course.id, {})).rows[0];
-  assert.equal(row.lastActivityAt.getTime(), secs(ago(1)));
+  assert.equal(row.lastActivityAt.getTime(), secs(quizAt));
 
   // No progress and no quiz: falls back to the enrolment date.
   const quietId = await makeUser("Quiet Quinn", `quinn-${uid()}@example.test`);
-  const quietEnroll = await enroll(quietId, course.id, { enrolledAt: ago(9) });
+  const quietAt = ago(9);
+  const quietEnroll = await enroll(quietId, course.id, { enrolledAt: quietAt });
   const quiet = (await listCourseLearners(course.id, {})).rows.find((r) => r.enrollmentId === quietEnroll)!;
-  assert.equal(quiet.lastActivityAt.getTime(), secs(ago(9)));
+  assert.equal(quiet.lastActivityAt.getTime(), secs(quietAt));
 });
 
 test("revoked certificates do not count; dashboard attention aggregates correctly", async () => {
