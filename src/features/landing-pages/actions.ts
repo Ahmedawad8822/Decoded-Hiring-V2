@@ -5,7 +5,10 @@ import { revalidatePath } from "next/cache";
 import { toActionResult, type ActionResult } from "@/lib/action-result";
 import { requireAdmin } from "@/lib/auth";
 import { recordAdminAudit } from "@/features/audit/service";
+import { landingPagePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import * as landingService from "./service";
+import { getLandingScheduleState } from "./types";
+import type { LandingPage } from "@/lib/db";
 import type { CreateLandingPageInput, UpdateLandingPageInput } from "./types";
 
 // ============================================================================
@@ -20,6 +23,25 @@ function revalidateLanding(slug: string) {
   revalidatePath(`/go/${slug}`);
   revalidatePath("/sitemap.xml");
   revalidatePath("/admin/content");
+}
+
+// Campaigns are only crawlable when published, opted into indexing and live:
+// drafts, noindex rows, scheduled/ended and trashed rows stay unqueued. A
+// removal transition (unpublish/archive/trash/delete) always queues, so
+// crawlers drop the URL.
+function isIndexableLanding(page: LandingPage, now: Date = new Date()): boolean {
+  return (
+    page.status === "published" &&
+    page.noindex === false &&
+    page.trashedAt === null &&
+    getLandingScheduleState(page, now) === "live"
+  );
+}
+
+async function queueLandingIfIndexable(page: LandingPage): Promise<void> {
+  if (isIndexableLanding(page)) {
+    await queueIndexNowPaths(landingPagePaths(page.slug));
+  }
 }
 
 export async function createLandingPageAction(
@@ -56,6 +78,11 @@ export async function updateLandingPageAction(
     });
     revalidateLanding(updated.slug);
     if (before && before.slug !== updated.slug) revalidateLanding(before.slug);
+    if (isIndexableLanding(updated)) {
+      await queueIndexNowPaths(
+        landingPagePaths(updated.slug, before ? [before.slug] : []),
+      );
+    }
     return { id: updated.id, slug: updated.slug };
   }, "Failed to update landing page");
 }
@@ -72,6 +99,7 @@ export async function publishLandingPageAction(id: string): Promise<ActionResult
       details: { slug: published.slug, status: "published" },
     });
     revalidateLanding(published.slug);
+    await queueLandingIfIndexable(published);
     return { slug: published.slug };
   }, "Failed to publish landing page");
 }
@@ -88,6 +116,7 @@ export async function unpublishLandingPageAction(id: string): Promise<ActionResu
       details: { slug: draft.slug, status: "draft" },
     });
     revalidateLanding(draft.slug);
+    await queueIndexNowPaths(landingPagePaths(draft.slug));
     return { slug: draft.slug };
   }, "Failed to unpublish landing page");
 }
@@ -104,6 +133,7 @@ export async function archiveLandingPageAction(id: string): Promise<ActionResult
       details: { slug: archived.slug, status: "archived" },
     });
     revalidateLanding(archived.slug);
+    await queueIndexNowPaths(landingPagePaths(archived.slug));
     return { slug: archived.slug };
   }, "Failed to archive landing page");
 }
@@ -140,6 +170,7 @@ export async function moveLandingPageToTrashAction(
       details: { slug: trashed.slug, fromStatus: trashed.trashedFromStatus ?? null },
     });
     revalidateLanding(trashed.slug);
+    await queueIndexNowPaths(landingPagePaths(trashed.slug));
     return { slug: trashed.slug };
   }, "Failed to move landing page to Trash");
 }
@@ -166,7 +197,10 @@ export async function deleteLandingPagePermanentlyAction(
     const current = await landingService.getAdminLandingPageById(id);
     // Audit (with the title/slug/id snapshot) is written inside the service.
     await landingService.deleteLandingPagePermanently(id, session.user.id, confirmTitle);
-    if (current) revalidateLanding(current.slug);
+    if (current) {
+      revalidateLanding(current.slug);
+      await queueIndexNowPaths(landingPagePaths(current.slug));
+    }
     return { id };
   }, "Failed to permanently delete landing page");
 }

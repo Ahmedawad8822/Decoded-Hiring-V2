@@ -54,6 +54,7 @@ import type {
   UpdateLessonInput,
 } from "./types";
 import { hasLearnerAccess } from "@/features/enrollments/access";
+import { batchWithChainedAudit } from "@/features/audit/service";
 import { isUniqueConstraintError } from "@/lib/db/sqlite-errors";
 import { AppError } from "@/lib/errors";
 import { reconcileCourseEnrollments } from "@/features/progress/reconcile";
@@ -261,33 +262,60 @@ export async function updateCourse(id: string, input: UpdateCourseInput): Promis
   return updated;
 }
 
-export async function publishCourse(id: string): Promise<Course> {
+export async function publishCourse(id: string, actorId?: string): Promise<Course> {
   const db = await getDb();
   const current = await getAdminCourseById(id);
   if (!current) throw new AppError("not_found", `Course with id "${id}" not found`);
   assertNotTrashed(current, "course");
   assertCourseTransition(current.status, "publish");
-  await db.update(courses).set(buildPublishUpdate(current)).where(eq(courses.id, id));
+  const update = db.update(courses).set(buildPublishUpdate(current)).where(eq(courses.id, id));
+  // Atomic with the audit row when the actor is known: a publish never lands
+  // without its audit row. Callers without an actor keep the legacy single
+  // write (no audit row, as before).
+  if (actorId) {
+    await batchWithChainedAudit(db, [update], {
+      actorId, action: "course.publish", entityType: "course", entityId: id,
+      details: { slug: current.slug, status: "published" },
+    });
+  } else {
+    await update;
+  }
   return (await getAdminCourseById(id))!;
 }
 
-export async function unpublishCourse(id: string): Promise<Course> {
+export async function unpublishCourse(id: string, actorId?: string): Promise<Course> {
   const db = await getDb();
   const current = await getAdminCourseById(id);
   if (!current) throw new AppError("not_found", `Course with id "${id}" not found`);
   assertNotTrashed(current, "course");
   assertCourseTransition(current.status, "unpublish");
-  await db.update(courses).set(buildUnpublishUpdate()).where(eq(courses.id, id));
+  const update = db.update(courses).set(buildUnpublishUpdate()).where(eq(courses.id, id));
+  if (actorId) {
+    await batchWithChainedAudit(db, [update], {
+      actorId, action: "course.unpublish", entityType: "course", entityId: id,
+      details: { slug: current.slug, status: "draft" },
+    });
+  } else {
+    await update;
+  }
   return (await getAdminCourseById(id))!;
 }
 
-export async function archiveCourse(id: string): Promise<Course> {
+export async function archiveCourse(id: string, actorId?: string): Promise<Course> {
   const db = await getDb();
   const current = await getAdminCourseById(id);
   if (!current) throw new AppError("not_found", `Course with id "${id}" not found`);
   assertNotTrashed(current, "course");
   assertCourseTransition(current.status, "archive");
-  await db.update(courses).set(buildArchiveUpdate()).where(eq(courses.id, id));
+  const update = db.update(courses).set(buildArchiveUpdate()).where(eq(courses.id, id));
+  if (actorId) {
+    await batchWithChainedAudit(db, [update], {
+      actorId, action: "course.archive", entityType: "course", entityId: id,
+      details: { slug: current.slug, status: "archived" },
+    });
+  } else {
+    await update;
+  }
   return (await getAdminCourseById(id))!;
 }
 
@@ -357,7 +385,8 @@ export async function assertCourseDeletable(id: string): Promise<void> {
  */
 export async function deleteCoursePermanently(
   id: string,
-  confirmTitle: string
+  confirmTitle: string,
+  audit?: { actorId: string; viaPurge?: boolean }
 ): Promise<{ title: string; slug: string; oldSlugs: string[] }> {
   const db = await getDb();
   const current = await getAdminCourseById(id);
@@ -417,7 +446,25 @@ export async function deleteCoursePermanently(
       .where(and(eq(slugRedirects.entityType, "lesson"), eq(slugRedirects.scope, id)))
   );
   statements.push(db.delete(courses).where(eq(courses.id, id)));
-  await db.batch(statements);
+  // Atomic with the audit row when the actor is known (trash UI passes the
+  // admin id, the purge path passes "system"): the delete never lands without
+  // its audit row. R2/media cleanup below stays best-effort, as before.
+  if (audit) {
+    await batchWithChainedAudit(db, statements, {
+      actorId: audit.actorId,
+      action: "course.delete",
+      entityType: "course",
+      entityId: id,
+      details: {
+        title: current.title,
+        slug: current.slug,
+        permanent: true,
+        ...(audit.viaPurge ? { via: "purge" as const } : {}),
+      },
+    });
+  } else {
+    await db.batch(statements);
+  }
 
   // R2 second, best-effort: resource PDFs belong to this course alone.
   const bucket = await getR2Bucket();
@@ -846,7 +893,8 @@ export async function assertLessonDeletable(id: string): Promise<void> {
  */
 export async function deleteLessonPermanently(
   id: string,
-  confirmTitle: string
+  confirmTitle: string,
+  audit?: { actorId: string; viaPurge?: boolean }
 ): Promise<{ title: string; slug: string; courseId: string; courseSlug: string; oldSlugs: string[] }> {
   const db = await getDb();
   const current = await getAdminLessonById(id);
@@ -898,7 +946,24 @@ export async function deleteLessonPermanently(
       )
   );
   statements.push(db.delete(lessons).where(eq(lessons.id, id)));
-  await db.batch(statements);
+  // Atomic with the audit row when the actor is known — see
+  // deleteCoursePermanently above.
+  if (audit) {
+    await batchWithChainedAudit(db, statements, {
+      actorId: audit.actorId,
+      action: "lesson.delete",
+      entityType: "lesson",
+      entityId: id,
+      details: {
+        title: current.title,
+        slug: current.slug,
+        permanent: true,
+        ...(audit.viaPurge ? { via: "purge" as const } : {}),
+      },
+    });
+  } else {
+    await db.batch(statements);
+  }
 
   const bucket = await getR2Bucket();
   for (const key of resourceKeys) {

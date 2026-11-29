@@ -392,7 +392,7 @@ test.describe("mission 06 learning platform lifecycle", () => {
       await expect(page.locator(".ls-actions").getByRole("button", { name: "Complete & continue", exact: true })).toBeVisible();
       const dlLink = page.getByRole("link", { name: /Download/ }).first();
       resourceHref = (await dlLink.getAttribute("href")) ?? "";
-      expect(resourceHref).toMatch(/^\/api\/course-resources\//);
+      expect(resourceHref).toMatch(/^\/api\/course-resources\/[^?]+\?t=[^&]+$/);
       const [download] = await Promise.all([
         page.waitForEvent("download"),
         dlLink.click(),

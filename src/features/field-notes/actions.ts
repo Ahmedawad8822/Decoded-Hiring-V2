@@ -3,6 +3,7 @@
 import { publicErrorMessage } from "@/lib/errors";
 import { requireAdmin } from "@/lib/auth";
 import { recordAdminAudit } from "@/features/audit/service";
+import { fieldNotePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import { revalidatePath } from "next/cache";
 import * as fieldNoteService from "./service";
 import { createFieldNoteSchema, updateFieldNoteSchema, CreateFieldNoteInput, UpdateFieldNoteInput } from "./types";
@@ -77,6 +78,10 @@ export async function updateFieldNoteAction(
     });
 
     revalidateFieldNotes(updated.slug, before?.slug);
+    // Only published edits change what crawlers see; drafts stay unqueued.
+    if (updated.status === "published") {
+      await queueIndexNowPaths(fieldNotePaths(updated.slug, before ? [before.slug] : []));
+    }
     await recordAdminAudit({ actorId: session.user.id, action: "field_note.update", entityType: "field_note", entityId: updated.id, details: { oldSlug: before?.slug ?? null, newSlug: updated.slug } });
 
     return {
@@ -100,6 +105,7 @@ export async function publishFieldNoteAction(id: string): Promise<ActionState<{ 
     });
 
     revalidateFieldNotes(published.slug);
+    await queueIndexNowPaths(fieldNotePaths(published.slug));
     await recordAdminAudit({ actorId: session.user.id, action: "field_note.publish", entityType: "field_note", entityId: id, details: { slug: published.slug, status: "published" } });
 
     return {
@@ -123,6 +129,8 @@ export async function unpublishFieldNoteAction(id: string): Promise<ActionState<
     });
 
     revalidateFieldNotes(draft.slug);
+    // The URL just left the public index — ping it so crawlers drop it.
+    await queueIndexNowPaths(fieldNotePaths(draft.slug));
     await recordAdminAudit({ actorId: session.user.id, action: "field_note.unpublish", entityType: "field_note", entityId: id, details: { slug: draft.slug, status: "draft" } });
 
     return {
@@ -146,6 +154,7 @@ export async function archiveFieldNoteAction(id: string): Promise<ActionState<{ 
     });
 
     revalidateFieldNotes(archived.slug);
+    await queueIndexNowPaths(fieldNotePaths(archived.slug));
     await recordAdminAudit({ actorId: session.user.id, action: "field_note.archive", entityType: "field_note", entityId: id, details: { slug: archived.slug, status: "archived" } });
 
     return {

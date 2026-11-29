@@ -321,6 +321,29 @@ works: emails are queued but not sent, and nothing throws. Do NOT add values
 to `wrangler.jsonc`; `SMTP_PASSWORD` is provisioned through Cloudflare's
 secure secret management like `BETTER_AUTH_SECRET`.
 
+## IndexNow pings on publish
+
+When public content changes (guide, field-note, standard-page, indexable
+landing-page, course or sales-page publish/edit/unpublish/archive/trash/
+permanent-delete, including the 5-minute Trash auto-purge), the affected
+canonical URLs are appended to the `indexnow_queue` D1 table (URL primary
+key, so repeat publishes dedupe; inserts are chunked within the 100-bound-
+parameter limit). The 5-minute cron (`worker.ts` `scheduled()` →
+`/api/cron/indexnow-drain`, same drain-token gate as the email route) sends
+at most 100 URLs per run to `https://api.indexnow.org/indexnow` with
+`{ host, key, keyLocation, urlList }`, deletes rows the endpoint accepts
+(200/202), retries failures with an attempt count and drops rows after 5
+attempts. Only status/count logs are written — never the key.
+
+| Variable | Notes |
+|---|---|
+| `INDEXNOW_KEY` | 8-128 hex chars. Ownership proof served as plain text at `/<key>.txt` (hex-scoped rewrite to the indexnow-key API route; 404 otherwise). When unset, key file, queueing and drain are silent no-ops. Set via Cloudflare secret management like `BETTER_AUTH_SECRET`; never commit a real key, never log it. |
+
+Provisioning (owner, after GO): `wrangler secret put INDEXNOW_KEY --env production`
+with a fresh random hex value, then publish the key file by visiting
+`https://decodedhiring.com/<key>.txt` before submitting the key to Bing or
+Yandex webmaster tools (IndexNow key management).
+
 Behavior notes: at most 300 sends per rolling hour (well under the provider's
 500/hour); rows past expiry (1 hour for reset/verification, 24 hours for the
 rest) are marked expired, never sent; terminal rows have their bodies wiped so

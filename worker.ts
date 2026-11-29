@@ -55,6 +55,9 @@ const worker = {
       }
       await runInternal("/api/cron/email-drain", "email");
       await runInternal("/api/cron/trash-purge", "trash-purge");
+      // Search-engine pings for the public content changes queued above
+      // (silent no-op when INDEXNOW_KEY is unset).
+      await runInternal("/api/cron/indexnow-drain", "indexnow");
     } catch (error) {
       console.error(
         "[scheduled] dispatch failed:",

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, isNull, lte, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, lte, ne } from "drizzle-orm";
 
 import {
   courses,
@@ -17,7 +17,8 @@ import {
   buildUnpublishUpdate,
 } from "@/features/publishing/lifecycle";
 import { resolveOfferPublicPresentation } from "@/features/offers/presentation";
-import { recordAdminAudit } from "@/features/audit/service";
+import { landingPagePaths, queueIndexNowPaths } from "@/lib/indexnow";
+import { batchWithChainedAudit, recordAdminAudit } from "@/features/audit/service";
 import {
   createLandingPageSchema,
   getLandingScheduleState,
@@ -520,9 +521,9 @@ export async function deleteLandingPagePermanently(
   if (confirmTitle.trim() !== current.title.trim()) {
     throw new AppError("invalid", "Type the exact page title to confirm permanent deletion.");
   }
+  // Atomic with the audit row: the delete never lands without it.
   const db = await getDb();
-  await db.delete(landingPages).where(eq(landingPages.id, id)).run();
-  await recordAdminAudit({
+  await batchWithChainedAudit(db, [db.delete(landingPages).where(eq(landingPages.id, id))], {
     actorId,
     action: "landing_page.delete_permanently",
     entityType: "landing_page",
@@ -552,14 +553,16 @@ export async function purgeExpiredLandingPages(now: Date, limit = 20): Promise<s
     const current = await getAdminLandingPageById(row.id);
     if (!current || current.trashedAt === null) continue;
     if (current.trashedAt > cutoff) continue;
-    await db.delete(landingPages).where(eq(landingPages.id, row.id)).run();
-    await recordAdminAudit({
+    // Atomic with the audit row (actor "cron").
+    await batchWithChainedAudit(db, [db.delete(landingPages).where(eq(landingPages.id, row.id))], {
       actorId: "cron",
       action: "landing_page.auto_purge",
       entityType: "landing_page",
       entityId: row.id,
       details: { title: current.title, slug: current.slug, status: current.status },
     });
+    // Auto-purge is a permanent delete: ping the removed URL.
+    await queueIndexNowPaths(landingPagePaths(current.slug));
     purged.push(row.id);
   }
   return purged;
@@ -589,15 +592,77 @@ export async function archiveEndedCampaigns(now: Date, limit = 50): Promise<stri
   for (const row of ended) {
     const current = await getAdminLandingPageById(row.id);
     if (!current || current.status !== "published" || current.trashedAt !== null) continue;
-    await db.update(landingPages).set(buildArchiveUpdate(now)).where(eq(landingPages.id, row.id)).run();
+    // Atomic with the audit row (actor "cron").
+    await batchWithChainedAudit(
+      db,
+      [db.update(landingPages).set(buildArchiveUpdate(now)).where(eq(landingPages.id, row.id))],
+      {
+        actorId: "cron",
+        action: "landing_page.archive_ended",
+        entityType: "landing_page",
+        entityId: row.id,
+        details: { title: current.title, slug: current.slug },
+      },
+    );
+    // The ended campaign just left the live set: ping the removed URL.
+    await queueIndexNowPaths(landingPagePaths(current.slug));
+    archived.push(row.id);
+  }
+  return archived;
+}
+
+/** Go-live window for scheduled campaigns (matches the 5-minute cron cadence). */
+export const LANDING_PAGE_GO_LIVE_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * Start-transition backstop (runs in the 5-minute trash-purge cron next to
+ * `archiveEndedCampaigns`): published, non-trashed, indexable campaigns whose
+ * `starts_at` fell inside the last go-live window just flipped from scheduled
+ * (404) to live — queue their URL once so search engines learn the new URL
+ * quickly. The time window keeps this one-shot: a later cron run no longer
+ * matches the same row, so live pages are never re-pinged every run.
+ * Bounded batch; returns the queued ids.
+ */
+export async function queueStartedCampaigns(now: Date, limit = 50): Promise<string[]> {
+  const bounded = Math.max(1, Math.min(100, Math.trunc(limit)));
+  const windowStart = new Date(now.getTime() - LANDING_PAGE_GO_LIVE_WINDOW_MS);
+  const db = await getDb();
+  const started = await db
+    .select({ id: landingPages.id })
+    .from(landingPages)
+    .where(
+      and(
+        eq(landingPages.status, "published"),
+        isNull(landingPages.trashedAt),
+        eq(landingPages.noindex, false),
+        isNotNull(landingPages.startsAt),
+        lte(landingPages.startsAt, now),
+        gt(landingPages.startsAt, windowStart),
+      ),
+    )
+    .orderBy(asc(landingPages.startsAt))
+    .limit(bounded);
+  const queued: string[] = [];
+  for (const row of started) {
+    const current = await getAdminLandingPageById(row.id);
+    if (
+      !current ||
+      current.status !== "published" ||
+      current.trashedAt !== null ||
+      current.noindex !== false ||
+      getLandingScheduleState(current, now) !== "live"
+    ) {
+      continue;
+    }
+    await queueIndexNowPaths(landingPagePaths(current.slug));
     await recordAdminAudit({
       actorId: "cron",
-      action: "landing_page.archive_ended",
+      action: "landing_page.go_live",
       entityType: "landing_page",
       entityId: row.id,
       details: { title: current.title, slug: current.slug },
     });
-    archived.push(row.id);
+    queued.push(row.id);
   }
-  return archived;
+  return queued;
 }

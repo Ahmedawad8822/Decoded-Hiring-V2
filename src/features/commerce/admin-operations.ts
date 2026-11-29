@@ -99,10 +99,8 @@ export function createCommerceAdminOperations(
       try {
         const actorId = actorIdFromSession(await guard());
         const parsed = createOfferSchema.parse(input);
-        const created = await createOffer(parsed);
-        if (actorId) {
-          await recordAdminAudit({ actorId, action: "offer.create", entityType: "offer", entityId: created.id, details: { slug: created.slug, kind: created.kind, accessMode: created.accessMode, currency: created.currency, amountMinor: created.amountMinor, active: created.active, seatLimit: created.seatLimit, closesAt: created.closesAt ? created.closesAt.toISOString() : null } });
-        }
+        // Atomic: the audit row commits in the same D1 batch as the insert.
+        const created = await createOffer(parsed, actorId ? { actorId } : undefined);
         return { ok: true, data: { id: created.id } };
       } catch (error: unknown) {
         return fail(error, "Failed to create Offer.");
@@ -115,10 +113,8 @@ export function createCommerceAdminOperations(
       try {
         const actorId = actorIdFromSession(await guard());
         const parsed = updateOfferSchema.parse(input);
-        const updated = await updateOffer(parsed);
-        if (actorId) {
-          await recordAdminAudit({ actorId, action: "offer.update", entityType: "offer", entityId: updated.id, details: { slug: updated.slug, kind: updated.kind, accessMode: updated.accessMode, currency: updated.currency, amountMinor: updated.amountMinor, active: updated.active, seatLimit: updated.seatLimit, closesAt: updated.closesAt ? updated.closesAt.toISOString() : null } });
-        }
+        // Atomic: the audit row commits in the same D1 batch as the update.
+        const updated = await updateOffer(parsed, actorId ? { actorId } : undefined);
         return { ok: true, data: { id: updated.id } };
       } catch (error: unknown) {
         return fail(error, "Failed to update Offer.");

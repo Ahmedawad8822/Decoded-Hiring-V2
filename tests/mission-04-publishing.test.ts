@@ -73,8 +73,8 @@ test("Security 3: preview=true only exposes draft when requester has authorized 
   const anon = await getPublicGuideBySlug(draftSlug, { preview: true });
   assert.equal(anon, null);
 
-  // Admin request
-  const adminSession = { user: { id: "admin-1", role: "admin" } };
+  // Admin request (satisfying the 2FA gate, same rule as requireAdmin)
+  const adminSession = { user: { id: "admin-1", role: "admin", twoFactorEnabled: true } };
   const adminView = await getPublicGuideBySlug(draftSlug, {
     preview: true,
     session: adminSession,
@@ -82,6 +82,13 @@ test("Security 3: preview=true only exposes draft when requester has authorized 
   assert.notEqual(adminView, null);
   assert.equal(adminView?.id, created.id);
   assert.equal(adminView?.status, "draft");
+
+  // Same admin without 2FA sees nothing.
+  const noTfaView = await getPublicGuideBySlug(draftSlug, {
+    preview: true,
+    session: { user: { id: "admin-1", role: "admin", twoFactorEnabled: false } },
+  });
+  assert.equal(noTfaView, null);
 
   // Clean up
   const db = await getDb();
