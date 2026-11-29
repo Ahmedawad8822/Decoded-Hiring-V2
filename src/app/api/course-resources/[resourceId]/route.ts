@@ -91,7 +91,9 @@ export async function GET(
     const verdict = await verifyCourseResourceToken(resourceId, session.user.id, token);
     if (!verdict.ok) {
       return expiredHelp(
-        "This download link has expired. Reopen the lesson to get a fresh link."
+        verdict.reason === "expired"
+          ? "This download link has expired. Reopen the lesson to get a fresh link."
+          : "This download link isn't valid. Reopen the lesson to get a working link."
       );
     }
   }

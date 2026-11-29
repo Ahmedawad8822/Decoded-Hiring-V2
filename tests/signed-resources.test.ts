@@ -251,7 +251,7 @@ test("SIGNED-ROUTE: enrolled learner without a token is 403 with a lesson link",
   const res = await get(resourceId, null);
   assert.equal(res.status, 403);
   const body = (await res.json()) as { error: string; lessonHref?: string };
-  assert.match(body.error, /expired|fresh link/i);
+  assert.match(body.error, /isn.t valid|working link/i);
   assert.equal(body.lessonHref, `/learn/courses/${courseSlug}/lessons/${lessonSlug}`);
   assert.ok(!JSON.stringify(body).includes("t="), "error body must not echo the token");
 });
