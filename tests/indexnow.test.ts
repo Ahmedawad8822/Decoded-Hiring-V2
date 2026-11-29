@@ -37,7 +37,7 @@ import {
 } from "../src/lib/indexnow";
 import { getSiteUrl } from "../src/lib/seo";
 
-const TEST_KEY = "ab12cd34ef56ab78";
+const TEST_KEY = "ab12cd34ef56ab78"; // gitleaks:allow (test fixture, not a real key)
 
 const nodeRequire = createRequire(__filename);
 let cookieHeader = "";
