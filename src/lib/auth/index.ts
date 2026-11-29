@@ -2,6 +2,7 @@ import { assertSafeAuthSecret, hashAuthPassword, verifyAuthPassword } from "./cr
 import { cache } from "react";
 import { redirect } from "next/navigation";
 import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { admin, twoFactor } from "better-auth/plugins";
 import { getDb, users, sessions, accounts, verifications, twoFactors } from "../db";
@@ -107,6 +108,23 @@ function createAuth(db: Parameters<typeof drizzleAdapter>[0]) {
     ],
     // Durable per-client throttling on D1 (see ./rate-limit).
     rateLimit: buildAuthRateLimitOptions(),
+    // G3 gap: the twoFactor plugin's disable endpoint needs only the
+    // password. Admins must disable through the verified server action
+    // (password + a current TOTP or backup code, audited) in
+    // features/admin-security instead, so direct calls are refused here.
+    // Non-admin callers keep the plugin behaviour.
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== "/two-factor/disable") return;
+        const session = await getSessionFromCtx(ctx).catch(() => null);
+        if ((session?.user as { role?: string } | undefined)?.role === "admin") {
+          throw new APIError("FORBIDDEN", {
+            message:
+              "Disabling two-factor authentication needs a fresh code: use the Security page.",
+          });
+        }
+      }),
+    },
     advanced: { ipAddress: authAdvancedIpOptions() },
     secret: resolveAuthSecret(),
     baseURL:
@@ -181,6 +199,33 @@ export function checkAdmin(session: GateSession, options: AdminGateOptions = {})
     );
   }
   return session;
+}
+
+/** Role check only: true for any signed-in admin, even one missing 2FA. */
+export function hasAdminRole(session: GateSession | null | undefined): boolean {
+  return (session?.user as { role?: string | null } | undefined)?.role === "admin";
+}
+
+/**
+ * Single read-path gate: an admin who also satisfies the 2FA rule. Preview
+ * and lesson-resource read paths must use this instead of a bare role check,
+ * so an admin without 2FA gets exactly the admin-pages treatment.
+ */
+export function isAdminWithTwoFactor(session: GateSession | null | undefined): boolean {
+  if (!hasAdminRole(session)) return false;
+  if (!isAdmin2faRequired()) return true;
+  return hasTwoFactor(session?.user);
+}
+
+/**
+ * Preview pages: a signed-in admin without 2FA is redirected to
+ * /admin/security, exactly like on admin pages. Everyone else flows through
+ * to the service, so published content and signed-out 404s behave as before.
+ */
+export function redirectAdminWithout2fa(session: GateSession | null | undefined): void {
+  if (hasAdminRole(session) && !isAdminWithTwoFactor(session)) {
+    redirect(ADMIN_SECURITY_PATH);
+  }
 }
 
 export async function requireAdminPage(options: AdminGateOptions = {}) {
