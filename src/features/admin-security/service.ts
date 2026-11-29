@@ -4,7 +4,9 @@ import { getAuth } from "@/lib/auth";
 import { verifyAuthPassword } from "@/lib/auth/credential-policy";
 import { AppError } from "@/lib/errors";
 import { accounts, getDb, twoFactors, users } from "@/lib/db";
-import { recordAdminAudit } from "@/features/audit/service";
+import { buildAdminAuditStatement } from "@/features/audit/service";
+import { consumePublicFixedWindowLimit } from "@/features/public-intake/rate-limit";
+import { APIError } from "better-auth/api";
 import { disableTwoFactorSchema } from "./types";
 
 // ============================================================================
@@ -40,6 +42,18 @@ export async function disableTwoFactorForAdmin(input: {
     throw new AppError("invalid", "Two-factor authentication is not enabled.");
   }
 
+  // Throttle guesses per admin (a stolen session must not get unlimited
+  // password/code attempts): 5 per 15 minutes.
+  const allowed = await consumePublicFixedWindowLimit({
+    scopeKey: `two-factor-disable:${input.userId}`,
+    now: new Date(),
+    windowMinutes: 15,
+    maxCount: 5,
+  });
+  if (!allowed) {
+    throw new AppError("invalid", "Too many attempts. Wait 15 minutes, then try again.");
+  }
+
   // Password first: a wrong code must not spend a backup code.
   const [credential] = await db
     .select({ password: accounts.password })
@@ -53,14 +67,18 @@ export async function disableTwoFactorForAdmin(input: {
   // Current TOTP code, else a single-use backup code, verified by the plugin.
   const auth = await getAuth();
   let verified = false;
+  // Only an APIError means "wrong code"; anything else (D1, network) is a
+  // real failure and surfaces as the action's generic error.
   try {
     await auth.api.verifyTOTP({ body: { code: parsed.code }, headers: input.headers });
     verified = true;
-  } catch {
+  } catch (error) {
+    if (!(error instanceof APIError)) throw error;
     try {
       await auth.api.verifyBackupCode({ body: { code: parsed.code }, headers: input.headers });
       verified = true;
-    } catch {
+    } catch (backupError) {
+      if (!(backupError instanceof APIError)) throw backupError;
       verified = false;
     }
   }
@@ -73,15 +91,17 @@ export async function disableTwoFactorForAdmin(input: {
 
   // Direct state clear: the plugin endpoint is blocked for admins, and the
   // session cookie cache is off, so the next session read sees this at once.
-  await db.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, input.userId));
-  await db.delete(twoFactors).where(eq(twoFactors.userId, input.userId));
-
-  await recordAdminAudit({
-    actorId: input.userId,
-    action: "security.two_factor_disable",
-    entityType: "security",
-    entityId: input.userId,
-  });
+  // One batch: flag, secret and audit row land together or not at all.
+  await db.batch([
+    db.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, input.userId)),
+    db.delete(twoFactors).where(eq(twoFactors.userId, input.userId)),
+    buildAdminAuditStatement(db, {
+      actorId: input.userId,
+      action: "security.two_factor_disable",
+      entityType: "security",
+      entityId: input.userId,
+    }),
+  ]);
 
   return { status: true };
 }

@@ -291,6 +291,17 @@ test("direct POST to the plugin disable endpoint is refused for admins", async (
   );
 });
 
+test("self-demotion escape hatch is closed: own set-role and plugin disable are refused", async () => {
+  const auth = await getAuth();
+  const demote = await auth.handler(post("admin/set-role", { userId: adminId, role: "user" }, adminCookie));
+  assert.equal(demote.status, 403);
+  const [row] = await (await getDb()).select({ role: users.role }).from(users).where(eq(users.id, adminId));
+  assert.equal(row?.role, "admin");
+  // The plugin disable endpoint is refused for every caller, not only admins.
+  const learnerDisable = await auth.handler(post("two-factor/disable", { password: "x" }, learnerCookie));
+  assert.equal(learnerDisable.status, 403);
+});
+
 // ---------------------------------------------------------------------------
 // 5. Disable action: password plus a current code, then audited.
 // ---------------------------------------------------------------------------

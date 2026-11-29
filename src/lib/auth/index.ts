@@ -115,13 +115,24 @@ function createAuth(db: Parameters<typeof drizzleAdapter>[0]) {
     // Non-admin callers keep the plugin behaviour.
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
-        if (ctx.path !== "/two-factor/disable") return;
-        const session = await getSessionFromCtx(ctx).catch(() => null);
-        if ((session?.user as { role?: string } | undefined)?.role === "admin") {
+        // Only Studio admins enrol in two-factor, and they must disable it
+        // through the verified, audited server action. The plugin's
+        // password-only endpoint is refused for everyone, so demoting
+        // yourself first can't reopen it.
+        if (ctx.path === "/two-factor/disable") {
           throw new APIError("FORBIDDEN", {
             message:
               "Disabling two-factor authentication needs a fresh code: use the Security page.",
           });
+        }
+        // Admins may not change their own role or remove themselves through
+        // the admin plugin (self-demotion was an escape hatch around 2FA).
+        if (ctx.path === "/admin/set-role" || ctx.path === "/admin/remove-user") {
+          const session = await getSessionFromCtx(ctx).catch(() => null);
+          const targetId = (ctx.body as { userId?: string } | undefined)?.userId;
+          if (session?.user?.id && targetId === session.user.id) {
+            throw new APIError("FORBIDDEN", { message: "You can't change your own admin account here." });
+          }
         }
       }),
     },
