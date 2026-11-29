@@ -1,5 +1,7 @@
 import { getDb, guides, slugRedirects, Guide } from "@/lib/db";
 import { and, desc, eq, isNull, ne } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import { batchWithChainedAudit } from "@/features/audit/service";
 import { CreateGuideInput, UpdateGuideInput } from "./types";
 import { resolvePreviewAccess } from "@/features/publishing/preview";
 import {
@@ -343,7 +345,8 @@ export async function restoreGuideFromTrash(id: string): Promise<Guide> {
  */
 export async function deleteGuidePermanently(
   id: string,
-  confirmTitle: string
+  confirmTitle: string,
+  audit?: { actorId: string; viaPurge?: boolean }
 ): Promise<{ title: string; slug: string; oldSlugs: string[] }> {
   const db = await getDb();
   const current = await getAdminGuideById(id);
@@ -368,14 +371,32 @@ export async function deleteGuidePermanently(
     .from(slugRedirects)
     .where(and(eq(slugRedirects.entityType, "guide"), eq(slugRedirects.entityId, id)));
 
-  // One D1 transaction: redirects + row. R2/media-row cleanup follows and is
-  // best-effort (an orphaned object is harmless; a missing one no error).
-  await db.batch([
+  // One D1 transaction: redirects + row (+ audit when the actor is known, so
+  // a permanent delete never lands without its audit row). R2/media-row
+  // cleanup follows and is best-effort (an orphaned object is harmless; a
+  // missing one no error).
+  const statements: [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]] = [
     db
       .delete(slugRedirects)
       .where(and(eq(slugRedirects.entityType, "guide"), eq(slugRedirects.entityId, id))),
     db.delete(guides).where(eq(guides.id, id)),
-  ]);
+  ];
+  if (audit) {
+    await batchWithChainedAudit(db, statements, {
+      actorId: audit.actorId,
+      action: "guide.delete",
+      entityType: "guide",
+      entityId: id,
+      details: {
+        title: current.title,
+        slug: current.slug,
+        permanent: true,
+        ...(audit.viaPurge ? { via: "purge" as const } : {}),
+      },
+    });
+  } else {
+    await db.batch(statements);
+  }
 
   await deleteMediaIfUnreferenced(mediaKeys, {
     table: "guides",

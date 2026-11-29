@@ -1554,10 +1554,23 @@ export const adminAuditLog = sqliteTable(
     entityId: text("entity_id").notNull(),
     details: text("details"), // small JSON object, nullable
     createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+    // Tamper-evident hash chain (audit hardening): prev_hash is the row_hash
+    // of the previously appended row ("GENESIS" for the first chained row);
+    // row_hash = SHA-256(prev_hash || canonical JSON of the immutable
+    // fields). Rows written before the cutover keep NULL hashes and form the
+    // genesis segment — verification skips their hashes but still reports
+    // them. The UNIQUE index on prev_hash is the concurrency backstop: two
+    // concurrent appends that read the same tip collide here, so the loser's
+    // whole batch rolls back and retries with a fresh tip instead of
+    // silently forking the chain. SQLite allows multiple NULLs in a UNIQUE
+    // index, so genesis rows coexist.
+    prevHash: text("prev_hash"),
+    rowHash: text("row_hash"),
   },
   (table) => [
     index("admin_audit_log_entity_idx").on(table.entityType, table.entityId),
     index("admin_audit_log_created_idx").on(table.createdAt),
+    uniqueIndex("admin_audit_log_prev_hash_unique").on(table.prevHash),
   ]
 );
 

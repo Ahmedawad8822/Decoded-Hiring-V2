@@ -18,7 +18,7 @@ import {
 } from "@/features/publishing/lifecycle";
 import { resolveOfferPublicPresentation } from "@/features/offers/presentation";
 import { landingPagePaths, queueIndexNowPaths } from "@/lib/indexnow";
-import { recordAdminAudit } from "@/features/audit/service";
+import { batchWithChainedAudit, recordAdminAudit } from "@/features/audit/service";
 import {
   createLandingPageSchema,
   getLandingScheduleState,
@@ -521,9 +521,9 @@ export async function deleteLandingPagePermanently(
   if (confirmTitle.trim() !== current.title.trim()) {
     throw new AppError("invalid", "Type the exact page title to confirm permanent deletion.");
   }
+  // Atomic with the audit row: the delete never lands without it.
   const db = await getDb();
-  await db.delete(landingPages).where(eq(landingPages.id, id)).run();
-  await recordAdminAudit({
+  await batchWithChainedAudit(db, [db.delete(landingPages).where(eq(landingPages.id, id))], {
     actorId,
     action: "landing_page.delete_permanently",
     entityType: "landing_page",
@@ -553,16 +553,16 @@ export async function purgeExpiredLandingPages(now: Date, limit = 20): Promise<s
     const current = await getAdminLandingPageById(row.id);
     if (!current || current.trashedAt === null) continue;
     if (current.trashedAt > cutoff) continue;
-    await db.delete(landingPages).where(eq(landingPages.id, row.id)).run();
-    // Auto-purge is a permanent delete: ping the removed URL.
-    await queueIndexNowPaths(landingPagePaths(current.slug));
-    await recordAdminAudit({
+    // Atomic with the audit row (actor "cron").
+    await batchWithChainedAudit(db, [db.delete(landingPages).where(eq(landingPages.id, row.id))], {
       actorId: "cron",
       action: "landing_page.auto_purge",
       entityType: "landing_page",
       entityId: row.id,
       details: { title: current.title, slug: current.slug, status: current.status },
     });
+    // Auto-purge is a permanent delete: ping the removed URL.
+    await queueIndexNowPaths(landingPagePaths(current.slug));
     purged.push(row.id);
   }
   return purged;
@@ -592,16 +592,20 @@ export async function archiveEndedCampaigns(now: Date, limit = 50): Promise<stri
   for (const row of ended) {
     const current = await getAdminLandingPageById(row.id);
     if (!current || current.status !== "published" || current.trashedAt !== null) continue;
-    await db.update(landingPages).set(buildArchiveUpdate(now)).where(eq(landingPages.id, row.id)).run();
+    // Atomic with the audit row (actor "cron").
+    await batchWithChainedAudit(
+      db,
+      [db.update(landingPages).set(buildArchiveUpdate(now)).where(eq(landingPages.id, row.id))],
+      {
+        actorId: "cron",
+        action: "landing_page.archive_ended",
+        entityType: "landing_page",
+        entityId: row.id,
+        details: { title: current.title, slug: current.slug },
+      },
+    );
     // The ended campaign just left the live set: ping the removed URL.
     await queueIndexNowPaths(landingPagePaths(current.slug));
-    await recordAdminAudit({
-      actorId: "cron",
-      action: "landing_page.archive_ended",
-      entityType: "landing_page",
-      entityId: row.id,
-      details: { title: current.title, slug: current.slug },
-    });
     archived.push(row.id);
   }
   return archived;

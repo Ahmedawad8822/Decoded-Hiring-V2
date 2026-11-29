@@ -113,8 +113,9 @@ export function filterIndexNowUrls(urls: string[]): string[] {
     if (parsed.host !== origin.host) continue;
     if (parsed.search !== "" || parsed.hash !== "") continue;
     if (!isIndexablePublicPath(parsed.pathname)) continue;
-    // Canonical https form so http/https variants of one page dedupe.
-    parsed.protocol = "https:";
+    // Canonical form uses the site's configured protocol (https in
+    // production) so http/https variants of one page dedupe.
+    parsed.protocol = origin.protocol;
     const normalized = parsed.toString();
     if (!seen.has(normalized)) {
       seen.add(normalized);

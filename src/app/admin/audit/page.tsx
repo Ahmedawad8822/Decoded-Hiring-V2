@@ -2,6 +2,7 @@ import { EmptyState, FilterChips, PageHeader, RelativeTime, humanLabel, DataTabl
 import Link from "next/link";
 import { requireAdminPage } from "@/lib/auth";
 import { AUDIT_ENTITY_TYPES, listAdminAudit } from "@/features/audit/service";
+import { VerifyAuditLog } from "./verify-client";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +43,7 @@ export default async function AdminAuditPage({
     <div >
       <PageHeader eyebrow="Admin" title="Audit log" description={`A clear record of your Studio changes. ${total} ${total === 1 ? "entry" : "entries"}${entityType ? ` for ${humanLabel(entityType)}` : ""}.`} />
       <FilterChips label="Filter by entity type" items={[{ label: "All", href: href(null, 1), active: entityType === null }, ...AUDIT_ENTITY_TYPES.map(value => ({ label: humanLabel(value), href: href(value, 1), active: entityType === value }))]} />
+      <VerifyAuditLog />
 
       <div className="table-wrap">
         <DataTable className="data">

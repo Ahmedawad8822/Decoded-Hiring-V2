@@ -4,7 +4,7 @@ import { getAuth } from "@/lib/auth";
 import { verifyAuthPassword } from "@/lib/auth/credential-policy";
 import { AppError } from "@/lib/errors";
 import { accounts, getDb, twoFactors, users } from "@/lib/db";
-import { buildAdminAuditStatement } from "@/features/audit/service";
+import { batchWithChainedAudit } from "@/features/audit/service";
 import { consumePublicFixedWindowLimit } from "@/features/public-intake/rate-limit";
 import { APIError } from "better-auth/api";
 import { disableTwoFactorSchema } from "./types";
@@ -92,16 +92,19 @@ export async function disableTwoFactorForAdmin(input: {
   // Direct state clear: the plugin endpoint is blocked for admins, and the
   // session cookie cache is off, so the next session read sees this at once.
   // One batch: flag, secret and audit row land together or not at all.
-  await db.batch([
-    db.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, input.userId)),
-    db.delete(twoFactors).where(eq(twoFactors.userId, input.userId)),
-    buildAdminAuditStatement(db, {
+  await batchWithChainedAudit(
+    db,
+    [
+      db.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, input.userId)),
+      db.delete(twoFactors).where(eq(twoFactors.userId, input.userId)),
+    ],
+    {
       actorId: input.userId,
       action: "security.two_factor_disable",
       entityType: "security",
       entityId: input.userId,
-    }),
-  ]);
+    },
+  );
 
   return { status: true };
 }
