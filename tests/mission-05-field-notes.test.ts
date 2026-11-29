@@ -61,7 +61,7 @@ test("FN-1: Anonymous and non-admin users cannot preview drafts", async () => {
 
   // No preview flag at all
   const noFlag = await getPublicFieldNoteBySlug(slug, {
-    session: { user: { id: "admin-1", role: "admin" } },
+    session: { user: { id: "admin-1", role: "admin", twoFactorEnabled: true } },
   });
   assert.equal(noFlag, null, "Admin without preview=true must not view draft via public resolver");
 
@@ -80,15 +80,24 @@ test("FN-2: Admin preview exposes draft via shared preview helper", async () => 
 
   assert.equal(canPreviewAsAdmin(null), false);
   assert.equal(canPreviewAsAdmin({ user: { id: "u", role: "user" } }), false);
-  assert.equal(canPreviewAsAdmin({ user: { id: "a", role: "admin" } }), true);
+  assert.equal(canPreviewAsAdmin({ user: { id: "a", role: "admin", twoFactorEnabled: true } }), true);
+  // Same 2FA rule as requireAdmin: an admin without 2FA previews nothing.
+  assert.equal(canPreviewAsAdmin({ user: { id: "a", role: "admin", twoFactorEnabled: false } }), false);
+  assert.equal(canPreviewAsAdmin({ user: { id: "a", role: "admin" } }), false);
 
   const adminView = await getPublicFieldNoteBySlug(slug, {
     preview: true,
-    session: { user: { id: "admin-1", role: "admin" } },
+    session: { user: { id: "admin-1", role: "admin", twoFactorEnabled: true } },
   });
   assert.notEqual(adminView, null);
   assert.equal(adminView?.id, created.id);
   assert.equal(adminView?.status, "draft");
+
+  const noTfaView = await getPublicFieldNoteBySlug(slug, {
+    preview: true,
+    session: { user: { id: "admin-1", role: "admin", twoFactorEnabled: false } },
+  });
+  assert.equal(noTfaView, null, "Admin without 2FA must not preview drafts");
 
   await cleanupFieldNote(slug);
 });

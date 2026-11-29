@@ -23,6 +23,7 @@ import {
   buildUnpublishUpdate,
 } from "@/features/publishing/lifecycle";
 import { isUniqueConstraintError } from "@/lib/db/sqlite-errors";
+import { pagePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import { AppError } from "@/lib/errors";
 import {
   buildReleaseSlugStatement,
@@ -106,7 +107,7 @@ export async function getSitemapPages(): Promise<Page[]> {
 
 export async function getPublicPageBySlug(
   slug: string,
-  options?: { preview?: boolean; session?: { user?: { id?: string; role?: string | null } } | null }
+  options?: { preview?: boolean; session?: { user?: { id?: string; role?: string | null; twoFactorEnabled?: boolean | null } } | null }
 ): Promise<Page | null> {
   const db = await getDb();
   const page = await db.select().from(pages).where(eq(pages.slug, slug)).get();
@@ -683,6 +684,8 @@ export async function purgeExpiredPages(
         details: { title: page.title, slug: page.slug, permanent: true, via: "purge" },
       });
       purged.push(page.id);
+      // Auto-purge is a permanent delete: ping the removed URL.
+      await queueIndexNowPaths(pagePaths(page.slug));
     } catch (error) {
       kept.push({ id: page.id, reason: error instanceof Error ? error.message : "Purge failed" });
     }

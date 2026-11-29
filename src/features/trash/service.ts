@@ -28,6 +28,7 @@ import {
   isTrashExpired,
 } from "@/features/publishing/lifecycle";
 import { recordAdminAudit } from "@/features/audit/service";
+import { coursePaths, fieldNotePaths, guidePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import {
   deleteCoursePermanently,
   assertCourseDeletable,
@@ -189,8 +190,10 @@ const guideType: TrashableType = {
     let purged = 0;
     for (const row of rows) {
       try {
-        await deleteGuidePermanently(row.id, row.title, { actorId: TRASH_PURGE_ACTOR_ID, viaPurge: true });
+        const deleted = await deleteGuidePermanently(row.id, row.title, { actorId: TRASH_PURGE_ACTOR_ID, viaPurge: true });
         purged += 1;
+        // Auto-purge is a permanent delete: ping the removed URL.
+        await queueIndexNowPaths(guidePaths(deleted.slug));
       } catch {
         // Protection or race: the item stays in Trash and stays flagged.
       }
@@ -256,8 +259,9 @@ const fieldNoteType: TrashableType = {
     let purged = 0;
     for (const row of rows) {
       try {
-        await deleteFieldNotePermanently(row.id, row.title, { actorId: TRASH_PURGE_ACTOR_ID, viaPurge: true });
+        const deleted = await deleteFieldNotePermanently(row.id, row.title, { actorId: TRASH_PURGE_ACTOR_ID, viaPurge: true });
         purged += 1;
+        await queueIndexNowPaths(fieldNotePaths(deleted.slug));
       } catch {
         // Protection or race: the item stays in Trash and stays flagged.
       }
@@ -328,8 +332,9 @@ const courseType: TrashableType = {
     let purged = 0;
     for (const row of rows) {
       try {
-        await deleteCoursePermanently(row.id, row.title, { actorId: TRASH_PURGE_ACTOR_ID, viaPurge: true });
+        const deleted = await deleteCoursePermanently(row.id, row.title, { actorId: TRASH_PURGE_ACTOR_ID, viaPurge: true });
         purged += 1;
+        await queueIndexNowPaths(coursePaths(deleted.slug));
       } catch {
         // Protected (learners attached) or raced: stays in Trash, flagged.
       }

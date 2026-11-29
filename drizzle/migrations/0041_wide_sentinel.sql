@@ -1,0 +1,1 @@
+CREATE INDEX `landing_pages_starts_at_idx` ON `landing_pages` (`starts_at`);

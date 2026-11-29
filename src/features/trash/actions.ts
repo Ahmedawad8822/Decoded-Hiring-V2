@@ -4,6 +4,14 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { toActionResult, type ActionResult } from "@/lib/action-result";
 import { requireAdmin } from "@/lib/auth";
+import {
+  coursePaths,
+  fieldNotePaths,
+  guidePaths,
+  landingPagePaths,
+  pagePaths,
+  queueIndexNowPaths,
+} from "@/lib/indexnow";
 import { AppError } from "@/lib/errors";
 import { recordAdminAudit } from "@/features/audit/service";
 import { getTrashableType, type TrashMutationResult, type TrashTypeName } from "./service";
@@ -77,6 +85,26 @@ function unknownType(type: string): never {
   throw new AppError("invalid", `Unknown content type "${type}".`);
 }
 
+/**
+ * Queue the public URLs a Trash mutation affects. Trash and permanent delete
+ * remove URLs from the public index, so they always ping; restores land on
+ * draft/archived (Trash only accepts those) and never queue. Lessons are
+ * classroom-only (/learn/* is filtered) and queue nothing.
+ */
+async function queueTrashMutation(result: TrashMutationResult, oldSlugs: string[] = []): Promise<void> {
+  if (result.type === "guide") {
+    await queueIndexNowPaths(guidePaths(result.slug, oldSlugs));
+  } else if (result.type === "field_note") {
+    await queueIndexNowPaths(fieldNotePaths(result.slug, oldSlugs));
+  } else if (result.type === "page") {
+    await queueIndexNowPaths(pagePaths(result.slug, oldSlugs));
+  } else if (result.type === "landing_page") {
+    await queueIndexNowPaths(landingPagePaths(result.slug));
+  } else if (result.type === "course") {
+    await queueIndexNowPaths(coursePaths(result.slug, oldSlugs));
+  }
+}
+
 export async function trashItemAction(input: unknown): Promise<ActionResult<{ type: string; id: string }>> {
   return toActionResult(async () => {
     const session = await requireAdmin();
@@ -92,6 +120,7 @@ export async function trashItemAction(input: unknown): Promise<ActionResult<{ ty
       details: { slug: result.slug, status: result.status ?? null },
     });
     revalidateTrashMutation(result);
+    await queueTrashMutation(result);
     return { type: parsed.type, id: parsed.id };
   }, "Failed to move item to Trash");
 }
@@ -154,6 +183,7 @@ export async function deletePermanentlyAction(
     // title/slug snapshot because the row is gone afterwards).
     const result = await trashable!.deletePermanently(parsed.id, session.user.id, parsed.confirmTitle);
     revalidateTrashMutation(result, result.oldSlugs);
+    await queueTrashMutation(result, result.oldSlugs);
     return { type: parsed.type, id: parsed.id };
   }, "Failed to delete item permanently");
 }

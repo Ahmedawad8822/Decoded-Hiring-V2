@@ -369,6 +369,7 @@ export const landingPages = sqliteTable(
   (table) => [
     index("landing_pages_status_idx").on(table.status),
     index("landing_pages_trashed_at_idx").on(table.trashedAt),
+    index("landing_pages_starts_at_idx").on(table.startsAt),
     index("landing_pages_ends_at_idx").on(table.endsAt),
     index("landing_pages_target_offer_idx").on(table.targetOfferId),
     index("landing_pages_target_course_idx").on(table.targetCourseId),
@@ -1731,3 +1732,30 @@ export const emailPreferences = sqliteTable("email_preferences", {
 });
 
 export type EmailPreferences = typeof emailPreferences.$inferSelect;
+
+// ============================================================================
+// INDEXNOW QUEUE (search-engine ping on public content changes)
+// ----------------------------------------------------------------------------
+// Durable D1-backed queue of absolute canonical URLs to notify via IndexNow
+// (https://www.indexnow.org/documentation). Requests only enqueue rows (cheap
+// INSERT ... ON CONFLICT DO NOTHING keyed on the url primary key, so repeat
+// publishes dedupe); the 5-minute cron backstop POSTs them in one batch and
+// deletes what the endpoint accepts. `attempts` counts failed drain tries so
+// poison rows are dropped after INDEXNOW_MAX_ATTEMPTS instead of retried
+// forever. Never holds secrets: rows are public canonical URLs only.
+// ============================================================================
+
+export const indexnowQueue = sqliteTable(
+  "indexnow_queue",
+  {
+    url: text("url").primaryKey(),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (table) => [
+    // Drain reads oldest-first in bounded batches (Workers Free 10 ms CPU).
+    index("indexnow_queue_created_at_idx").on(table.createdAt),
+  ],
+);
+
+export type IndexNowQueueRow = typeof indexnowQueue.$inferSelect;

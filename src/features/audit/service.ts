@@ -56,6 +56,7 @@ export const AUDIT_ENTITY_TYPES = [
   "person",
   "lesson_question",
   "audit",
+  "security",
 ] as const;
 
 export type AuditEntityType = (typeof AUDIT_ENTITY_TYPES)[number];

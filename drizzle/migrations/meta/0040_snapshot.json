@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "8973213a-77a0-4b24-86d7-27f83fa4de9a",
+  "id": "1f03e0fd-6d56-4f22-b270-7f3a7e2938ac",
   "prevId": "82e18f9a-c04c-46f3-aaa1-22b465d1fa66",
   "tables": {
     "account": {
@@ -170,20 +170,6 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "prev_hash": {
-          "name": "prev_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "row_hash": {
-          "name": "row_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -201,13 +187,6 @@
             "created_at"
           ],
           "isUnique": false
-        },
-        "admin_audit_log_prev_hash_unique": {
-          "name": "admin_audit_log_prev_hash_unique",
-          "columns": [
-            "prev_hash"
-          ],
-          "isUnique": true
         }
       },
       "foreignKeys": {},
@@ -2644,6 +2623,46 @@
           "name": "guides_trashed_at_idx",
           "columns": [
             "trashed_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "indexnow_queue": {
+      "name": "indexnow_queue",
+      "columns": {
+        "url": {
+          "name": "url",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "indexnow_queue_created_at_idx": {
+          "name": "indexnow_queue_created_at_idx",
+          "columns": [
+            "created_at"
           ],
           "isUnique": false
         }
