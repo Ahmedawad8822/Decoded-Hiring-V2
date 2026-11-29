@@ -107,6 +107,14 @@ export async function getCspTopViolations(params?: {
     .limit(limit)
     .all();
 
+  // Each stored row is one (directive, origin, UTC hour) bucket, so counts
+  // are "hours observed", not raw report volume.
+  const totalRow = await db
+    .select({ total: count() })
+    .from(businessEvents)
+    .where(and(eq(businessEvents.eventName, "csp_violation"), gte(businessEvents.occurredAt, windowSeconds)))
+    .get();
+
   const items = rows
     .filter(
       (row): row is typeof row & { directive: string } =>
@@ -124,12 +132,14 @@ export async function getCspTopViolations(params?: {
     windowDays,
     windowStart: windowStart.toISOString(),
     generatedAt: now.toISOString(),
-    total: items.reduce((sum, item) => sum + item.count, 0),
+    total: Number(totalRow?.total ?? 0),
     items,
   };
 }
 
 /** Admin-only read for the Studio CSP card (server-side auth, every call). */
+
+/** Admin-gated read of the same summary (for callers outside the guarded Studio dashboard). */
 export async function getCspTopViolationsForAdmin(params?: {
   windowDays?: number;
   limit?: number;

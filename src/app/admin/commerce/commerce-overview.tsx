@@ -38,13 +38,13 @@ export function CommerceProviders({ initial }: { initial: CommerceAdminDashboard
         <h2 className="section-title" >CSP reports</h2>
       </div>
       <div className="ui-card" >
-        <p className="muted s-text-sm s-margin-5px-0-0" >Top report-only violations by directive and blocked origin in the last 7 days.</p>
+        <p className="muted s-text-sm s-margin-5px-0-0" >Top report-only violations by directive and blocked origin in the last 7 days. The number is how many hours each was seen, not how many reports arrived.</p>
         {initial.csp.items.length === 0 ? <span className="muted">No violations reported in the last 7 days.</span> : (
           <div className="s-stack s-gap-8" role="table" aria-label="Top CSP violations" >
             {initial.csp.items.map((item) => (
               <div className="s-stack s-grid-template-columns-minmax-0-1fr-auto s-gap-10 s-align-items-center s-text-sm s-padding-bottom-8 s-min-width-0" role="row" key={`${item.effectiveDirective}:${item.blockedOrigin}`} >
                 <span className="s-min-width-0 s-overflow-wrap-anywhere" role="cell" ><b>{item.effectiveDirective}</b><span className="muted"> · {item.blockedOrigin}</span></span>
-                <StatusPill>{String(item.count)}</StatusPill>
+                <StatusPill>{`${item.count} h`}</StatusPill>
               </div>
             ))}
           </div>
