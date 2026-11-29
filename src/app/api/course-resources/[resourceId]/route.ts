@@ -1,26 +1,33 @@
 import { getDb, courseSections, courses, lessonProgress, lessonResources, lessons } from "@/lib/db";
-import { getServerSession } from "@/lib/auth";
+import { getServerSession, requireAdmin } from "@/lib/auth";
 import { getCourseResourceObject } from "@/lib/course-resources/service";
 import { resolveLessonResourceAccess } from "@/lib/course-resources/access";
+import { verifyCourseResourceToken } from "@/lib/course-resources/signed-url";
 import { findSequentialBlocker, lessonReleaseAt } from "@/features/courses/release";
 import { getEnrollment } from "@/features/enrollments/service";
 import { hasLearnerAccess } from "@/features/enrollments/access";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
+import { httpStatusFor, publicErrorMessage } from "@/lib/errors";
+
+export const dynamic = "force-dynamic";
 
 /**
  * Protected resource download by database ID.
- * Authenticated user AND (admin OR active enrollment in the resource's course
- * with the lesson PUBLISHED). Admin bypasses the published gate so drafts can
- * be retrieved for authoring/review. Private caching semantics — never
- * public/immutable. 404 for unpublished resources to avoid existence leakage.
- * Trashed lessons and trashed courses answer 404 for everyone (restore from
- * the Studio Trash page first) — Trash hides content from every learner view.
+ * Authenticated user AND a fresh per-learner token AND (admin OR active
+ * enrollment in the resource's course with the lesson PUBLISHED). Admins
+ * pass requireAdmin() (including 2FA) to preview without a token; everyone
+ * else needs `?t=<token>` minted for their user id and this resource id
+ * (about 10 minutes). Missing/expired tokens answer 403 with a friendly
+ * message plus the lesson URL so an old tab recovers by reloading.
+ * Private caching semantics — never public/immutable. 404 for unpublished
+ * resources to avoid existence leakage. Trashed lessons and trashed courses
+ * answer 404 for everyone (restore from the Studio Trash page first).
  * Authorization verdict lives in lib/course-resources/access.ts (shared with
  * the regression suite; route modules must not export non-HTTP members).
  */
 export async function GET(
-  _request: Request,
+  request: Request,
   props: { params: Promise<{ resourceId: string }> }
 ) {
   const { resourceId } = await props.params;
@@ -49,7 +56,7 @@ export async function GET(
   // Trash hides content from every learner view: trashed lessons (and
   // resources whose course is trashed) 404 for everyone, admins included.
   const courseRow = await db
-    .select({ trashedAt: courses.trashedAt })
+    .select({ trashedAt: courses.trashedAt, slug: courses.slug })
     .from(courses)
     .where(eq(courses.id, resource.courseId))
     .get();
@@ -57,7 +64,37 @@ export async function GET(
     return NextResponse.json({ error: "Resource not found" }, { status: 404 });
   }
 
+  const lessonHref =
+    lesson.slug && courseRow.slug
+      ? `/learn/courses/${courseRow.slug}/lessons/${lesson.slug}`
+      : null;
+  const expiredHelp = (message: string) =>
+    NextResponse.json(
+      lessonHref ? { error: message, lessonHref } : { error: message },
+      { status: 403 }
+    );
+
   const role = (session.user as { role?: string }).role;
+  // Admin previews skip the token only after the full admin gate (role +
+  // 2FA). Everyone else must present a fresh per-learner token.
+  if (role === "admin") {
+    try {
+      await requireAdmin();
+    } catch (error: unknown) {
+      return NextResponse.json(
+        { error: publicErrorMessage(error, "Forbidden: Admin access required") },
+        { status: httpStatusFor(error) }
+      );
+    }
+  } else {
+    const token = new URL(request.url).searchParams.get("t");
+    const verdict = await verifyCourseResourceToken(resourceId, session.user.id, token);
+    if (!verdict.ok) {
+      return expiredHelp(
+        "This download link has expired. Reopen the lesson to get a fresh link."
+      );
+    }
+  }
   // The enrollment lookup ONLY happens for non-admins — admins retrieve
   // draft-lesson resources for authoring/review without an enrollment.
   const enrollment =
