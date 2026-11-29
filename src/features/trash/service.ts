@@ -28,6 +28,7 @@ import {
   isTrashExpired,
 } from "@/features/publishing/lifecycle";
 import { recordAdminAudit } from "@/features/audit/service";
+import { coursePaths, fieldNotePaths, guidePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import {
   deleteCoursePermanently,
   assertCourseDeletable,
@@ -197,6 +198,8 @@ const guideType: TrashableType = {
       try {
         const deleted = await deleteGuidePermanently(row.id, row.title);
         purged += 1;
+        // Auto-purge is a permanent delete: ping the removed URL.
+        await queueIndexNowPaths(guidePaths(deleted.slug));
         await recordAdminAudit({
           actorId: TRASH_PURGE_ACTOR_ID,
           action: "guide.delete",
@@ -277,6 +280,7 @@ const fieldNoteType: TrashableType = {
       try {
         const deleted = await deleteFieldNotePermanently(row.id, row.title);
         purged += 1;
+        await queueIndexNowPaths(fieldNotePaths(deleted.slug));
         await recordAdminAudit({
           actorId: TRASH_PURGE_ACTOR_ID,
           action: "field_note.delete",
@@ -362,6 +366,7 @@ const courseType: TrashableType = {
       try {
         const deleted = await deleteCoursePermanently(row.id, row.title);
         purged += 1;
+        await queueIndexNowPaths(coursePaths(deleted.slug));
         await recordAdminAudit({
           actorId: TRASH_PURGE_ACTOR_ID,
           action: "course.delete",

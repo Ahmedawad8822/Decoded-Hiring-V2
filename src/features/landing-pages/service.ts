@@ -17,6 +17,7 @@ import {
   buildUnpublishUpdate,
 } from "@/features/publishing/lifecycle";
 import { resolveOfferPublicPresentation } from "@/features/offers/presentation";
+import { landingPagePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import { recordAdminAudit } from "@/features/audit/service";
 import {
   createLandingPageSchema,
@@ -553,6 +554,8 @@ export async function purgeExpiredLandingPages(now: Date, limit = 20): Promise<s
     if (!current || current.trashedAt === null) continue;
     if (current.trashedAt > cutoff) continue;
     await db.delete(landingPages).where(eq(landingPages.id, row.id)).run();
+    // Auto-purge is a permanent delete: ping the removed URL.
+    await queueIndexNowPaths(landingPagePaths(current.slug));
     await recordAdminAudit({
       actorId: "cron",
       action: "landing_page.auto_purge",
@@ -590,6 +593,8 @@ export async function archiveEndedCampaigns(now: Date, limit = 50): Promise<stri
     const current = await getAdminLandingPageById(row.id);
     if (!current || current.status !== "published" || current.trashedAt !== null) continue;
     await db.update(landingPages).set(buildArchiveUpdate(now)).where(eq(landingPages.id, row.id)).run();
+    // The ended campaign just left the live set: ping the removed URL.
+    await queueIndexNowPaths(landingPagePaths(current.slug));
     await recordAdminAudit({
       actorId: "cron",
       action: "landing_page.archive_ended",

@@ -21,6 +21,7 @@ import {
   buildUnpublishUpdate,
 } from "@/features/publishing/lifecycle";
 import { isUniqueConstraintError } from "@/lib/db/sqlite-errors";
+import { pagePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import { AppError } from "@/lib/errors";
 import {
   buildReleaseSlugStatement,
@@ -659,6 +660,8 @@ export async function purgeExpiredPages(
       await deleteUnreferencedPageMedia(page);
       await deletePageRows(page.id);
       purged.push(page.id);
+      // Auto-purge is a permanent delete: ping the removed URL.
+      await queueIndexNowPaths(pagePaths(page.slug));
     } catch (error) {
       kept.push({ id: page.id, reason: error instanceof Error ? error.message : "Purge failed" });
     }
