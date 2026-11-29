@@ -12,6 +12,8 @@ import {
   type PageRevisionTrigger,
 } from "@/lib/db";
 import { and, asc, desc, eq, isNotNull, isNull, like, lt, ne } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import { batchWithChainedAudit, type AdminAuditInput } from "@/features/audit/service";
 import type { CreatePageInput, UpdatePageInput } from "./types";
 import { resolvePreviewAccess } from "@/features/publishing/preview";
 import {
@@ -589,14 +591,21 @@ async function deleteUnreferencedPageMedia(page: Page): Promise<void> {
   }
 }
 
-async function deletePageRows(id: string): Promise<void> {
+async function deletePageRows(id: string, audit?: AdminAuditInput): Promise<void> {
   const db = await getDb();
-  await db.batch([
+  const statements: [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]] = [
     db.delete(pageRevisions).where(eq(pageRevisions.pageId, id)),
     // Redirects that pointed at this page die with it (§1).
     db.delete(slugRedirects).where(eq(slugRedirects.entityId, id)),
     db.delete(pages).where(eq(pages.id, id)),
-  ]);
+  ];
+  // Atomic with the audit row when the actor is known: a permanent delete
+  // never lands without it.
+  if (audit) {
+    await batchWithChainedAudit(db, statements, audit);
+  } else {
+    await db.batch(statements);
+  }
 }
 
 /// §1 delete permanently: trashed only, irreversible, typed confirmation
@@ -627,7 +636,13 @@ export async function deletePagePermanently(
   }
 
   await deleteUnreferencedPageMedia(current);
-  await deletePageRows(id);
+  await deletePageRows(id, {
+    actorId,
+    action: "page.delete",
+    entityType: "page",
+    entityId: id,
+    details: { title: current.title, slug: current.slug, permanent: true },
+  });
   return { id: current.id, title: current.title, slug: current.slug };
 }
 
@@ -657,7 +672,16 @@ export async function purgeExpiredPages(
   for (const page of expired) {
     try {
       await deleteUnreferencedPageMedia(page);
-      await deletePageRows(page.id);
+      // Atomic with the audit row (actor "system", like the manual purge
+      // path's TRASH_PURGE_ACTOR_ID): page auto-purge previously wrote no
+      // audit row at all.
+      await deletePageRows(page.id, {
+        actorId: "system",
+        action: "page.delete",
+        entityType: "page",
+        entityId: page.id,
+        details: { title: page.title, slug: page.slug, permanent: true, via: "purge" },
+      });
       purged.push(page.id);
     } catch (error) {
       kept.push({ id: page.id, reason: error instanceof Error ? error.message : "Purge failed" });

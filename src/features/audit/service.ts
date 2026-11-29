@@ -1,22 +1,39 @@
-import { desc, eq, sql } from "drizzle-orm";
+import type { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
+import { desc, eq, inArray, sql } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import { adminAuditLog, getDb, users, type AdminAuditLogRow, type Database } from "@/lib/db";
+import { isUniqueConstraintError } from "@/lib/db/sqlite-errors";
 
 // ============================================================================
 // ADMIN AUDIT TRAIL (threat-model G4)
 //
 // WRITE STRATEGY: every admin mutation is performed by a feature service that
 // does not know who the actor is (the session is resolved in the server
-// action / route handler by `requireAdmin()`). Threading an actor through ~25
-// service signatures, several of which already assemble their own D1 batch,
-// would be a large, risky refactor. So the audit row is written by the
-// caller (action / route) IMMEDIATELY AFTER the mutation succeeded and is
-// AWAITED. It is not swallowed silently: a failed audit write is logged with
-// console.error (structured, no payload) and does not turn a committed
-// mutation into a user-visible failure. Residual risk: a Worker crash between
-// the mutation commit and the audit insert loses that row.
-// `buildAdminAuditStatement` returns an un-run statement so a service that
-// builds a D1 batch can add the audit row to the same atomic batch once an
-// actor is available there; prefer it to recordAdminAudit in that case.
+// action / route handler by `requireAdmin()`). High-risk mutations take the
+// actor (or a full audit input) as an optional parameter and put the audit
+// insert in the SAME `db.batch([...])` as the mutation via
+// `batchWithChainedAudit`, so a mutation cannot land without its audit row.
+// Lower-risk mutations keep the best-effort post-commit `recordAdminAudit`
+// (awaited; logged, never thrown).
+//
+// TAMPER EVIDENCE: each row carries prev_hash (the row_hash of the previously
+// appended row, "GENESIS" for the first chained row) and row_hash =
+// SHA-256(prev_hash || canonical JSON of the immutable fields). Rows written
+// before the cutover keep NULL hashes and form the genesis segment, which
+// verification skips but still counts.
+//
+// CONCURRENCY: D1 cannot compute SHA-256 server-side, so the tip is read in
+// JS immediately before the batch is assembled. The UNIQUE index on prev_hash
+// is the linearisation backstop: two appends that read the same tip collide
+// there, the loser's whole batch rolls back, and `batchWithChainedAudit`
+// retries once with a fresh tip instead of silently forking the chain. This
+// is optimistic single-writer behaviour without a lock row.
+//
+// RETENTION: rows older than AUDIT_RETENTION_DAYS are pruned in small batches
+// by the 5-minute cron. Each prune appends a chained checkpoint row
+// (action "audit.checkpoint", actor "system") recording the newest pruned
+// row's hash, so verification can anchor the oldest surviving row.
+// Checkpoint rows are never pruned.
 // ============================================================================
 
 export const AUDIT_ENTITY_TYPES = [
@@ -34,9 +51,11 @@ export const AUDIT_ENTITY_TYPES = [
   "offer",
   "booking_type",
   "availability_window",
+  "booking",
   "lead",
   "person",
   "lesson_question",
+  "audit",
 ] as const;
 
 export type AuditEntityType = (typeof AUDIT_ENTITY_TYPES)[number];
@@ -49,7 +68,31 @@ export type AdminAuditInput = {
   entityId: string;
   /** Small, flat, non-sensitive facts (old/new slug, status change). */
   details?: Record<string, string | number | boolean | null | undefined>;
+  /**
+   * Override the row timestamp (default: now). Only used by retention tests
+   * to write old-but-valid chained rows; production callers omit it so the
+   * timestamp always reflects the actual append.
+   */
+  createdAt?: Date;
 };
+
+/** Retention window for the audit trail. Pruned by the 5-minute cron. */
+export const AUDIT_RETENTION_DAYS = 400;
+/** Upper bound on audit rows pruned per cron run (Workers Free 10 ms CPU budget). */
+export const AUDIT_PRUNE_BATCH_LIMIT = 50;
+/** prev_hash value for the first chained row (no predecessor hash exists). */
+export const GENESIS_PREV_HASH = "GENESIS";
+
+/**
+ * D1 stores timestamps with second precision (milliseconds are lost on the
+ * round trip). Floor write-time stamps to whole seconds BEFORE hashing so
+ * the stored row always recomputes to its stored hash.
+ */
+function floorToSeconds(date: Date): Date {
+  return new Date(Math.floor(date.getTime() / 1000) * 1000);
+}
+/** Checkpoint action recorded on every retention prune. Exempt from pruning. */
+export const AUDIT_CHECKPOINT_ACTION = "audit.checkpoint";
 
 const MAX_DETAILS_LENGTH = 1000;
 
@@ -65,6 +108,58 @@ function serializeDetails(details: AdminAuditInput["details"]): string | null {
   return json.length > MAX_DETAILS_LENGTH ? json.slice(0, MAX_DETAILS_LENGTH) : json;
 }
 
+/**
+ * Canonical JSON of a row's immutable fields. The array shape fixes key
+ * order, so the same row always hashes the same way at write and verify
+ * time. Computed over the STORED details string (post-serialization), which
+ * is canonical by construction.
+ */
+function canonicalAuditJson(row: {
+  id: string;
+  actorId: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  details: string | null;
+  createdAtMs: number;
+  prevHash: string;
+}): string {
+  return JSON.stringify([
+    row.id,
+    row.actorId,
+    row.action,
+    row.entityType,
+    row.entityId,
+    row.details ?? "",
+    row.createdAtMs,
+    row.prevHash,
+  ]);
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * Latest chained tip (row_hash of the most recently appended CHAINED row,
+ * rowid order). Genesis rows (NULL hash) are skipped: a NULL tip means no
+ * chained row exists yet, which is the only case that maps to GENESIS.
+ * Mapping a NULL tip to GENESIS while chained rows exist would reuse the
+ * first row's prev_hash and collide on the UNIQUE backstop.
+ */
+async function readAuditTip(db: Database): Promise<string | null> {
+  const [tip] = await db
+    .select({ rowHash: adminAuditLog.rowHash })
+    .from(adminAuditLog)
+    .where(sql`${adminAuditLog.rowHash} IS NOT NULL`)
+    .orderBy(sql`admin_audit_log.rowid DESC`)
+    .limit(1);
+  return tip?.rowHash ?? null;
+}
+
 function buildRow(input: AdminAuditInput) {
   return {
     id: `aud_${crypto.randomUUID()}`,
@@ -73,24 +168,169 @@ function buildRow(input: AdminAuditInput) {
     entityType: input.entityType,
     entityId: input.entityId,
     details: serializeDetails(input.details),
-    createdAt: new Date(),
+    createdAt: input.createdAt ?? new Date(),
   };
 }
 
-/** Un-run insert for inclusion in an existing `db.batch([...])`. */
-export function buildAdminAuditStatement(db: Database, input: AdminAuditInput) {
-  return db.insert(adminAuditLog).values(buildRow(input));
+function toChainedValues(base: ReturnType<typeof buildRow>, prevHash: string, rowHash: string) {
+  return { ...base, prevHash, rowHash };
+}
+
+export type ChainedAuditValues = {
+  id: string;
+  actorId: string;
+  action: string;
+  entityType: AuditEntityType;
+  entityId: string;
+  details: string | null;
+  createdAt: Date;
+  createdAtMs: number;
+  prevHash: string;
+  rowHash: string;
+};
+
+/**
+ * Compute one chained audit row's values (tip read + hashes) against the
+ * shared canonical form. Drizzle callers use `buildAdminAuditStatement`;
+ * raw-D1 callers (scheduling) bind these values into a conditional
+ * INSERT ... SELECT so the row only lands when the guarded transition
+ * commits.
+ */
+export async function computeChainedAuditValues(
+  db: Database,
+  input: AdminAuditInput,
+): Promise<ChainedAuditValues> {
+  const base = buildRow(input);
+  base.createdAt = floorToSeconds(base.createdAt);
+  const prevHash = (await readAuditTip(db)) ?? GENESIS_PREV_HASH;
+  const createdAtMs = base.createdAt.getTime();
+  const rowHash = await sha256Hex(
+    prevHash +
+      canonicalAuditJson({
+        id: base.id,
+        actorId: base.actorId,
+        action: base.action,
+        entityType: base.entityType,
+        entityId: base.entityId,
+        details: base.details,
+        createdAtMs,
+        prevHash,
+      }),
+  );
+  return { ...base, createdAtMs, prevHash, rowHash };
+}
+
+/**
+ * Un-run chained insert for inclusion in an existing `db.batch([...])`.
+ * MUST stay synchronous: Drizzle builders are thenable, so returning one
+ * from an `async` function (or awaiting it) would execute the insert
+ * immediately instead of batching it. Compute values first with
+ * `computeChainedAuditValues`, then pass them here without awaiting the
+ * result. The caller MUST run the returned statement in the same batch as
+ * the mutation; on a prev_hash UNIQUE collision the whole batch rolls back
+ * (see `batchWithChainedAudit` for the retry wrapper).
+ */
+export function buildAdminAuditStatement(db: Database, values: ChainedAuditValues) {
+  return db.insert(adminAuditLog).values(toChainedValues(values, values.prevHash, values.rowHash));
+}
+
+/**
+ * Conditional chained insert for raw-D1 batches (scheduling, leads): the
+ * audit row is inserted via INSERT ... SELECT with the caller's guard, so it
+ * only lands when the guarded transition actually committed — a lost
+ * optimistic-concurrency race writes neither the mutation nor the audit row.
+ * Values share the canonical form with the Drizzle path above, so
+ * verification cannot tell them apart.
+ */
+export async function buildConditionalAuditInsert(
+  d1: D1Database,
+  db: Database,
+  input: AdminAuditInput,
+  guard: { sql: string; params: unknown[] },
+): Promise<D1PreparedStatement> {
+  const values = await computeChainedAuditValues(db, input);
+  return d1.prepare(
+    `INSERT INTO admin_audit_log
+       (id, actor_id, action, entity_type, entity_id, details, created_at, prev_hash, row_hash)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE ${guard.sql}`,
+  ).bind(
+    values.id,
+    values.actorId,
+    values.action,
+    values.entityType,
+    values.entityId,
+    values.details,
+    // Raw D1 binds bypass Drizzle's timestamp mapping (seconds): the column
+    // stores whole seconds, so bind whole seconds to match what a read-back
+    // recomputes (createdAtMs is already floored; this only changes units).
+    Math.floor(values.createdAtMs / 1000),
+    values.prevHash,
+    values.rowHash,
+    ...guard.params,
+  );
+}
+
+/** True when a batch failed on the audit chain's UNIQUE(prev_hash) backstop. */
+export function isAuditChainConflict(error: unknown): boolean {
+  const message = (error as { message?: unknown })?.message;
+  const cause = (error as { cause?: unknown })?.cause;
+  const causeMessage = (cause as { message?: unknown } | undefined)?.message;
+  const haystack = `${typeof message === "string" ? message : ""} ${typeof causeMessage === "string" ? causeMessage : ""}`;
+  return haystack.includes("prev_hash");
+}
+
+/**
+ * Run mutation statements plus the chained audit insert as ONE D1 batch. On
+ * an audit-chain collision (a concurrent append read the same tip) the batch
+ * is retried (up to 3 times) with a fresh tip; any other failure propagates unchanged
+ * and nothing is committed — the mutation never lands without its audit row.
+ */
+export async function batchWithChainedAudit(
+  db: Database,
+  statements: [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]],
+  input: AdminAuditInput,
+  opts?: { retries?: number },
+): Promise<void> {
+  const retries = opts?.retries ?? 3;
+  let attempt = 0;
+  for (;;) {
+    const values = await computeChainedAuditValues(db, input);
+    const auditStatement = buildAdminAuditStatement(db, values);
+    try {
+      await db.batch([...statements, auditStatement]);
+      return;
+    } catch (error: unknown) {
+      const chainConflict = isAuditChainConflict(error) || isUniqueConstraintError(error);
+      if (chainConflict && attempt < retries) {
+        attempt += 1;
+        continue;
+      }
+      throw error;
+    }
+  }
 }
 
 /**
  * Record an admin audit row. Never throws: on failure it logs and returns
- * false so a committed mutation is not reported as failed.
+ * false so a committed mutation is not reported as failed. Chained like the
+ * batched path; concurrent-append collisions are retried before giving up.
  */
 export async function recordAdminAudit(input: AdminAuditInput): Promise<boolean> {
   try {
     const db = await getDb();
-    await db.insert(adminAuditLog).values(buildRow(input));
-    return true;
+    // A concurrent append can take the same tip; retry with a fresh one so
+    // the row is not dropped.
+    for (let attempt = 0; ; attempt += 1) {
+      const values = await computeChainedAuditValues(db, input);
+      try {
+        await db.batch([buildAdminAuditStatement(db, values) as BatchItem<"sqlite">]);
+        return true;
+      } catch (error) {
+        if (attempt < 4 && isAuditChainConflict(error)) continue;
+        throw error;
+      }
+    }
   } catch (error) {
     console.error("admin_audit_write_failed", {
       action: input.action,
@@ -147,4 +387,201 @@ export async function listAdminAudit(opts: {
     page,
     pageCount,
   };
+}
+
+export type AuditChainVerification =
+  | { ok: true; checked: number; genesisSkipped: number }
+  | {
+      ok: false;
+      checked: number;
+      genesisSkipped: number;
+      brokenRowId: string;
+      reason: string;
+    };
+
+/**
+ * Verify the tamper-evident chain over the newest `limit` rows (rowid
+ * order). Every chained row's stored row_hash must recompute. Linkage: each
+ * chained row's prev_hash must match the nearest preceding chained row —
+ * except where retention pruning removed rows, in which case prev_hash must
+ * match a checkpoint tip recorded by the prune that removed them (a gap with
+ * no checkpoint in the window fails). Genesis rows (NULL hashes, written
+ * before the cutover) are transparent to linkage and only counted. The
+ * oldest chained row in a complete fetch must start at GENESIS or at a
+ * checkpoint tip. In a truncated fetch the window edge links to an
+ * un-fetched predecessor and its linkage is skipped (its hash is still
+ * checked); pass a larger limit for a conclusive full-table verification.
+ */
+export async function verifyAuditChain(opts?: { limit?: number }): Promise<AuditChainVerification> {
+  const limit = Math.max(1, Math.min(5000, Math.floor(opts?.limit ?? 1000) || 1000));
+  const db = await getDb();
+  const newestFirst = await db
+    .select()
+    .from(adminAuditLog)
+    .orderBy(sql`admin_audit_log.rowid DESC`)
+    .limit(limit + 1);
+  const anchor = newestFirst.length > limit ? newestFirst[newestFirst.length - 1] : null;
+  const window = (anchor ? newestFirst.slice(0, -1) : newestFirst).reverse();
+
+  let genesisSkipped = 0;
+  const checkpointTips = new Set<string>();
+  for (const row of window) {
+    if (row.action === AUDIT_CHECKPOINT_ACTION && row.details) {
+      try {
+        const parsed = JSON.parse(row.details) as { tipHash?: unknown };
+        if (typeof parsed.tipHash === "string" && parsed.tipHash) checkpointTips.add(parsed.tipHash);
+      } catch {
+        // Malformed checkpoint details: the row's own hash check still applies.
+      }
+    }
+  }
+
+  // Genesis rows are transparent to linkage: each chained row must link to
+  // the nearest preceding CHAINED row (genesis rows carry no hash to link).
+  // The anchor (one extra row fetched before the window) links a truncated
+  // window to its un-fetched predecessor; without it the window edge is
+  // unverifiable and skipped. A complete fetch (no anchor) must start at
+  // GENESIS or at a retention checkpoint tip.
+  const chainedInWindow = window.filter(
+    (row): row is AdminAuditLogRow & { rowHash: string; prevHash: string } =>
+      row.rowHash != null && row.prevHash != null,
+  );
+  genesisSkipped = window.length - chainedInWindow.length;
+  const chainedPredecessor: Array<AdminAuditLogRow | null> = chainedInWindow.map((row) => {
+    const idx = window.indexOf(row);
+    for (let j = idx - 1; j >= 0; j -= 1) {
+      if (window[j].rowHash != null) return window[j];
+    }
+    return anchor;
+  });
+
+  for (let i = 0; i < chainedInWindow.length; i += 1) {
+    const row = chainedInWindow[i];
+    const expected = await sha256Hex(
+      row.prevHash +
+        canonicalAuditJson({
+          id: row.id,
+          actorId: row.actorId,
+          action: row.action,
+          entityType: row.entityType,
+          entityId: row.entityId,
+          details: row.details,
+          createdAtMs: new Date(row.createdAt).getTime(),
+          prevHash: row.prevHash,
+        }),
+    );
+    if (expected !== row.rowHash) {
+      return {
+        ok: false,
+        checked: i,
+        genesisSkipped,
+        brokenRowId: row.id,
+        reason: "Row content does not match its stored hash.",
+      };
+    }
+    // Retention removes rows by age, which is not always a rowid prefix
+    // (backdated writes, clock skew), so a pruned gap can sit mid-chain. A
+    // gap is legitimate exactly when the dangling prev matches a checkpoint
+    // tip recorded by the prune that removed those rows. Anything else —
+    // a deleted row with no checkpoint — fails here.
+    if (checkpointTips.has(row.prevHash)) continue;
+    const predecessor = chainedPredecessor[i];
+    if (predecessor?.rowHash != null) {
+      if (row.prevHash !== predecessor.rowHash) {
+        return {
+          ok: false,
+          checked: i,
+          genesisSkipped,
+          brokenRowId: row.id,
+          reason: "Row does not link to the previous audit row.",
+        };
+      }
+    } else if (predecessor == null && anchor == null) {
+      if (row.prevHash !== GENESIS_PREV_HASH) {
+        return {
+          ok: false,
+          checked: i,
+          genesisSkipped,
+          brokenRowId: row.id,
+          reason: "Oldest audit row links to neither the genesis nor a retention checkpoint.",
+        };
+      }
+    }
+    // Else: truncated window edge (predecessor is a genesis anchor or the
+    // un-fetched prefix) — linkage is unverifiable for this one row; its own
+    // hash is still checked above.
+  }
+  return { ok: true, checked: window.length, genesisSkipped };
+}
+
+export type AuditPruneResult = { pruned: number; checkpointId: string | null };
+
+/**
+ * Delete audit rows older than AUDIT_RETENTION_DAYS (checkpoint rows
+ * exempt), oldest first, bounded per run. Appends a chained checkpoint row
+ * recording the newest pruned row's hash so verification stays anchored.
+ */
+export async function pruneAuditLog(
+  now: Date = new Date(),
+  limit: number = AUDIT_PRUNE_BATCH_LIMIT,
+): Promise<AuditPruneResult> {
+  const bounded = Math.max(1, Math.min(100, Math.floor(limit) || AUDIT_PRUNE_BATCH_LIMIT));
+  const cutoff = new Date(now.getTime() - AUDIT_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  const db = await getDb();
+  // created_at is stored as whole seconds (Drizzle timestamp mapping), so
+  // the cutoff must be in seconds too — comparing stored seconds against a
+  // millisecond cutoff would match every row.
+  const cutoffSec = Math.floor(cutoff.getTime() / 1000);
+  const candidates = await db
+    .select({ id: adminAuditLog.id, rowHash: adminAuditLog.rowHash })
+    .from(adminAuditLog)
+    .where(
+      sql`${adminAuditLog.createdAt} < ${cutoffSec} AND ${adminAuditLog.action} != ${AUDIT_CHECKPOINT_ACTION}`,
+    )
+    .orderBy(sql`admin_audit_log.rowid ASC`)
+    .limit(bounded);
+  if (candidates.length === 0) return { pruned: 0, checkpointId: null };
+
+  let tipHash: string = GENESIS_PREV_HASH;
+  for (const row of candidates) {
+    if (row.rowHash) tipHash = row.rowHash;
+  }
+  const ids = candidates.map((r) => r.id);
+  for (let i = 0; i < ids.length; i += 90) {
+    await db.delete(adminAuditLog).where(inArray(adminAuditLog.id, ids.slice(i, i + 90)));
+  }
+
+  const checkpointId = `aud_${crypto.randomUUID()}`;
+  const createdAt = floorToSeconds(new Date());
+  const prevHash = (await readAuditTip(db)) ?? GENESIS_PREV_HASH;
+  const details = JSON.stringify({
+    pruned: candidates.length,
+    prunedThrough: cutoff.toISOString(),
+    tipHash,
+  });
+  const rowHash = await sha256Hex(
+    prevHash +
+      canonicalAuditJson({
+        id: checkpointId,
+        actorId: "system",
+        action: AUDIT_CHECKPOINT_ACTION,
+        entityType: "audit",
+        entityId: "retention",
+        details,
+        createdAtMs: createdAt.getTime(),
+        prevHash,
+      }),
+  );
+  await db.insert(adminAuditLog).values({
+    id: checkpointId,
+    actorId: "system",
+    action: AUDIT_CHECKPOINT_ACTION,
+    entityType: "audit",
+    entityId: "retention",
+    details,
+    createdAt,
+    prevHash,
+    rowHash,
+  });
+  return { pruned: candidates.length, checkpointId };
 }

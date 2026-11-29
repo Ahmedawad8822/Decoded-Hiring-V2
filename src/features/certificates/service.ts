@@ -3,7 +3,7 @@ import { certificates, getDb } from "@/lib/db";
 import { isUniqueConstraintError } from "@/lib/db/sqlite-errors";
 import { AppError } from "@/lib/errors";
 import { requireAdmin } from "@/lib/auth";
-import { recordAdminAudit } from "@/features/audit/service";
+import { batchWithChainedAudit } from "@/features/audit/service";
 import { getCourseCompletionState } from "@/features/progress/completion";
 import { notifyCourseCompleted } from "@/lib/email/triggers";
 import { certificateMutationSchema, generateCertificateId, isCertificateId, recipientNameSchema } from "./types";
@@ -96,12 +96,16 @@ export async function mutateCertificate(input: unknown) {
     : parsed.operation === "restore"
       ? { revokedAt: null, revokedReason: null }
       : { recipientName: parsed.recipientName };
-  const updated = await db.update(certificates).set(patch).where(eq(certificates.id, parsed.id)).returning().get();
-  if (!updated) throw new AppError("not_found", "Certificate not found");
-  await recordAdminAudit({
+  // Atomic with the audit row: revoke/restore/edit never lands without it.
+  // (Certificates have no delete path, so the pre-read existence check below
+  // cannot race with a deletion the way a post-update check would guard.)
+  const current = await db.select().from(certificates).where(eq(certificates.id, parsed.id)).get();
+  if (!current) throw new AppError("not_found", "Certificate not found");
+  const update = db.update(certificates).set(patch).where(eq(certificates.id, parsed.id));
+  await batchWithChainedAudit(db, [update], {
     actorId: session.user.id, action: `certificate.${parsed.operation}`,
-    entityType: "certificate", entityId: updated.id,
-    details: { courseId: updated.courseId },
+    entityType: "certificate", entityId: parsed.id,
+    details: { courseId: current.courseId },
   });
-  return { id: updated.id, courseId: updated.courseId };
+  return { id: parsed.id, courseId: current.courseId };
 }

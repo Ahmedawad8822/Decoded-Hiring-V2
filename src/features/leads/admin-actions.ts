@@ -5,7 +5,6 @@ import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth";
 import { toActionResult, type ActionResult } from "@/lib/action-result";
 import { AppError } from "@/lib/errors";
-import { recordAdminAudit } from "@/features/audit/service";
 import { isLeadStatus, transitionLead } from "./admin";
 import type { LeadSubmissionStatus } from "./types";
 
@@ -21,14 +20,13 @@ async function runTransition(
   if (typeof id !== "string" || !id || !isLeadStatus(expected)) {
     throw new AppError("invalid", "Invalid lead request");
   }
-  const result = await transitionLead({ id, from: expected, to });
+  // Atomic: the audit row commits in the same D1 batch as the status change.
   // Audit details: status change only. Never lead fields (PII).
-  await recordAdminAudit({
-    actorId: session.user.id,
-    action,
-    entityType: "lead",
-    entityId: id,
-    details: { from: result.from, to: result.to },
+  const result = await transitionLead({
+    id,
+    from: expected,
+    to,
+    audit: { actorId: session.user.id, action },
   });
   revalidatePath("/admin/leads");
   revalidatePath(`/admin/leads/${id}`);

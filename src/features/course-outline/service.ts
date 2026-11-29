@@ -33,7 +33,7 @@ import {
 } from "../editorial-ai/providers";
 import type { FakeProvider } from "../editorial-ai/providers/fake";
 import { slugifyTitle } from "../publishing/types";
-import { buildAdminAuditStatement, recordAdminAudit } from "../audit/service";
+import { buildAdminAuditStatement, computeChainedAuditValues, recordAdminAudit } from "../audit/service";
 import { consumePublicFixedWindowLimit } from "../public-intake/rate-limit";
 import { isUniqueConstraintError } from "@/lib/db/sqlite-errors";
 import { AppError } from "@/lib/errors";
@@ -341,13 +341,17 @@ export async function applyCourseOutline(
   // INSERTs only — no existing row is read for writing, so the current
   // curriculum cannot change. The audit row joins the same atomic batch
   // (actor is available here, so prefer it over a post-commit write).
-  const auditStatement = buildAdminAuditStatement(db, {
+  // NOTE: the statement builder is synchronous on purpose — awaiting a
+  // Drizzle builder would execute the insert immediately instead of
+  // batching it. Values are computed (tip read + hashes) first.
+  const outlineAuditValues = await computeChainedAuditValues(db, {
     actorId,
     action: "course.ai_outline_apply",
     entityType: "course",
     entityId: parsed.courseId,
     details: { sections: sectionIds.length, lessons: lessonCount },
   });
+  const auditStatement = buildAdminAuditStatement(db, outlineAuditValues);
 
   try {
     // Audit statement first so the batch tuple is statically non-empty.

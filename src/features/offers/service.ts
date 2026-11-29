@@ -12,6 +12,7 @@ import {
   type OfferAccessMode,
 } from "@/lib/db";
 import { getDb } from "@/lib/db";
+import { batchWithChainedAudit, isAuditChainConflict, type AdminAuditInput } from "@/features/audit/service";
 import { AppError } from "@/lib/errors";
 import { isUniqueConstraintError } from "@/lib/db/sqlite-errors";
 import {
@@ -277,7 +278,7 @@ async function explainExpectedUniqueConflict(
   return null;
 }
 
-export async function createOffer(input: CreateOfferInput): Promise<Offer> {
+export async function createOffer(input: CreateOfferInput, audit?: Pick<AdminAuditInput, "actorId">): Promise<Offer> {
   const parsed = createOfferSchema.parse(input);
   const value = normalizeOfferInput(parsed);
   await assertLinkedEntities(value);
@@ -288,15 +289,28 @@ export async function createOffer(input: CreateOfferInput): Promise<Offer> {
 
   const now = new Date();
   const id = newId("offer");
+  const insert = db.insert(offers).values({
+    id,
+    ...value,
+    createdAt: now,
+    updatedAt: now,
+  });
   try {
-    await db.insert(offers).values({
-      id,
-      ...value,
-      createdAt: now,
-      updatedAt: now,
-    });
+    // Atomic with the audit row when the actor is known: the offer never
+    // lands without it.
+    if (audit) {
+      await batchWithChainedAudit(db, [insert], {
+        actorId: audit.actorId,
+        action: "offer.create",
+        entityType: "offer",
+        entityId: id,
+        details: auditDetailsFor(value),
+      });
+    } else {
+      await insert;
+    }
   } catch (error: unknown) {
-    if (!isUniqueConstraintError(error)) throw error;
+    if (!isUniqueConstraintError(error) && !isAuditChainConflict(error)) throw error;
     const conflict = await explainExpectedUniqueConflict(value);
     if (conflict) throw conflict;
     throw error;
@@ -307,7 +321,21 @@ export async function createOffer(input: CreateOfferInput): Promise<Offer> {
   return created;
 }
 
-export async function updateOffer(input: UpdateOfferInput): Promise<Offer> {
+/** Snapshot written to the audit row (same fields as the admin action wrote). */
+function auditDetailsFor(value: ValidatedOfferInput): AdminAuditInput["details"] {
+  return {
+    slug: value.slug,
+    kind: value.kind,
+    accessMode: value.accessMode,
+    currency: value.currency,
+    amountMinor: value.amountMinor,
+    active: value.active,
+    seatLimit: value.seatLimit,
+    closesAt: value.closesAt ? value.closesAt.toISOString() : null,
+  };
+}
+
+export async function updateOffer(input: UpdateOfferInput, audit?: Pick<AdminAuditInput, "actorId">): Promise<Offer> {
   const parsed = updateOfferSchema.parse(input);
   const current = await getOfferById(parsed.id);
   if (!current) throw new AppError("not_found", "Offer not found.");
@@ -340,16 +368,29 @@ export async function updateOffer(input: UpdateOfferInput): Promise<Offer> {
   if (expectedConflict) throw expectedConflict;
 
   const db = await getDb();
+  const update = db
+    .update(offers)
+    .set({
+      ...merged,
+      updatedAt: new Date(),
+    })
+    .where(eq(offers.id, current.id));
   try {
-    await db
-      .update(offers)
-      .set({
-        ...merged,
-        updatedAt: new Date(),
-      })
-      .where(eq(offers.id, current.id));
+    // Atomic with the audit row when the actor is known (deactivation is an
+    // update with active:false, so the same path covers it).
+    if (audit) {
+      await batchWithChainedAudit(db, [update], {
+        actorId: audit.actorId,
+        action: "offer.update",
+        entityType: "offer",
+        entityId: current.id,
+        details: auditDetailsFor(merged),
+      });
+    } else {
+      await update;
+    }
   } catch (error: unknown) {
-    if (!isUniqueConstraintError(error)) throw error;
+    if (!isUniqueConstraintError(error) && !isAuditChainConflict(error)) throw error;
     const conflict = await explainExpectedUniqueConflict(merged, current.id);
     if (conflict) throw conflict;
     throw error;

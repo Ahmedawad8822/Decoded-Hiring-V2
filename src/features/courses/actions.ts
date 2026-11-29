@@ -88,8 +88,7 @@ export async function updateCourseAction(
 export async function publishCourseAction(id: string): Promise<ActionState<{ slug: string }>> {
   try {
     const session = await requireAdmin();
-    const course = await courseService.publishCourse(id);
-    await recordAdminAudit({ actorId: session.user.id, action: "course.publish", entityType: "course", entityId: id, details: { slug: course.slug, status: "published" } });
+    const course = await courseService.publishCourse(id, session.user.id);
     revalidatePath("/admin/courses");
     revalidatePath(`/learn/courses/${course.slug}`);
     revalidateCourseSalesPaths(course.slug, course.slug);
@@ -102,8 +101,7 @@ export async function publishCourseAction(id: string): Promise<ActionState<{ slu
 export async function unpublishCourseAction(id: string): Promise<ActionState<{ slug: string }>> {
   try {
     const session = await requireAdmin();
-    const course = await courseService.unpublishCourse(id);
-    await recordAdminAudit({ actorId: session.user.id, action: "course.unpublish", entityType: "course", entityId: id, details: { slug: course.slug, status: "draft" } });
+    const course = await courseService.unpublishCourse(id, session.user.id);
     revalidatePath("/admin/courses");
     revalidateCourseSalesPaths(course.slug, course.slug);
     return { ok: true, data: { slug: course.slug } };
@@ -115,8 +113,7 @@ export async function unpublishCourseAction(id: string): Promise<ActionState<{ s
 export async function archiveCourseAction(id: string): Promise<ActionState<{ slug: string }>> {
   try {
     const session = await requireAdmin();
-    const course = await courseService.archiveCourse(id);
-    await recordAdminAudit({ actorId: session.user.id, action: "course.archive", entityType: "course", entityId: id, details: { slug: course.slug, status: "archived" } });
+    const course = await courseService.archiveCourse(id, session.user.id);
     revalidatePath("/admin/courses");
     revalidateCourseSalesPaths(course.slug, course.slug);
     return { ok: true, data: { slug: course.slug } };

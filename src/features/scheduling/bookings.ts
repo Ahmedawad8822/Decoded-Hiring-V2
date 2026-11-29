@@ -15,7 +15,12 @@
 // into CONFIRMED here.
 // ============================================================================
 
+import type { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
 import { and, asc, eq } from "drizzle-orm";
+import {
+  buildConditionalAuditInsert,
+  isAuditChainConflict,
+} from "@/features/audit/service";
 import {
   recordBusinessEventBestEffort,
   reconcileRecentBusinessEventsBestEffort,
@@ -64,6 +69,70 @@ function newId(prefix: string): string {
 
 function transitionKey(): string {
   return `tr_${crypto.randomUUID()}`;
+}
+
+const BOOKING_ADMIN_AUDIT_VERBS: Record<string, string | null> = {
+  APPROVED: "approve",
+  CONFIRMED: "confirm",
+  DECLINED: "decline",
+  CANCELLED: "cancel",
+  COMPLETED: "complete",
+};
+
+/**
+ * Chained admin-audit insert for booking decisions, conditional on the
+ * transition committing (same guard shape as the booking_history audit, so a
+ * lost race writes neither). Human admins only — system transitions
+ * (paid auto-confirm) keep booking_history alone.
+ */
+async function buildBookingAdminAuditInsert(opts: {
+  d1: D1Database;
+  actor: TrustedBookingActor;
+  historyAction: string;
+  bookingId: string;
+  fromStatus: BookingStatus;
+  toStatus: BookingStatus;
+  token: string;
+  targetVersion: number;
+}): Promise<D1PreparedStatement | null> {
+  const verb = BOOKING_ADMIN_AUDIT_VERBS[opts.historyAction] ?? null;
+  if (opts.actor.role !== "admin" || !verb) return null;
+  const db = await getDb();
+  return buildConditionalAuditInsert(
+    opts.d1,
+    db,
+    {
+      actorId: opts.actor.id,
+      action: `booking.${verb}`,
+      entityType: "booking",
+      entityId: opts.bookingId,
+      details: { from: opts.fromStatus, to: opts.toStatus },
+    },
+    {
+      sql: `EXISTS (SELECT 1 FROM bookings WHERE id = ? AND transition_key = ? AND version = ? AND status = ?)`,
+      params: [opts.bookingId, opts.token, opts.targetVersion, opts.toStatus],
+    },
+  );
+}
+
+/**
+ * Run a raw-D1 batch with one retry on audit-chain tip collision: the audit
+ * statement is rebuilt with a fresh tip and the deterministic mutation
+ * statements are re-issued after the full rollback.
+ */
+async function runBatchWithAuditRetry(
+  d1: D1Database,
+  statements: D1PreparedStatement[],
+  rebuildAudit: () => Promise<D1PreparedStatement>,
+  auditIndex: number,
+): Promise<void> {
+  try {
+    await d1.batch(statements);
+  } catch (error: unknown) {
+    if (!isAuditChainConflict(error) && !isUniqueConstraintError(error)) throw error;
+    statements[auditIndex] = await rebuildAudit();
+    await d1.batch(statements);
+  }
 }
 
 function toUnixSeconds(value: Date): number {
@@ -892,7 +961,19 @@ async function confirmBoundBooking(
       mailEffectId,
     );
 
-  await d1.batch([
+  // Atomic admin audit: the booking.approve/confirm row commits in the same
+  // D1 batch as the confirmation (conditional on it, like booking_history).
+  const confirmAuditParams = {
+    d1,
+    actor,
+    historyAction: action,
+    bookingId: booking.id,
+    fromStatus: booking.status,
+    toStatus: "CONFIRMED" as BookingStatus,
+    token,
+    targetVersion,
+  };
+  const confirmStatements: D1PreparedStatement[] = [
     consume,
     confirm,
     audit,
@@ -900,7 +981,19 @@ async function confirmBoundBooking(
     enqueueCalendarAudit,
     enqueueMail,
     enqueueMailAudit,
-  ]);
+  ];
+  const confirmAdminAudit = await buildBookingAdminAuditInsert(confirmAuditParams);
+  if (confirmAdminAudit) {
+    confirmStatements.push(confirmAdminAudit);
+    await runBatchWithAuditRetry(
+      d1,
+      confirmStatements,
+      async () => (await buildBookingAdminAuditInsert(confirmAuditParams))!,
+      confirmStatements.length - 1,
+    );
+  } else {
+    await d1.batch(confirmStatements);
+  }
 
   const updated = await getBookingById(booking.id);
   if (
@@ -1096,6 +1189,21 @@ async function simpleTerminalTransition(params: {
       params.toStatus,
     );
 
+  // Atomic admin audit: the booking.decline/cancel/complete row commits in
+  // the same D1 batch as the transition (conditional on it).
+  const terminalAuditParams = {
+    d1,
+    actor,
+    historyAction: params.action,
+    bookingId: booking.id,
+    fromStatus: booking.status,
+    toStatus: params.toStatus,
+    token,
+    targetVersion,
+  };
+  const buildTerminalAudit = async () =>
+    (await buildBookingAdminAuditInsert(terminalAuditParams))!;
+
   // Cancellation/decline release only the exact generation owned by this
   // booking; completion deliberately leaves the consumed slot historical.
   if (params.toStatus === "CANCELLED") {
@@ -1187,7 +1295,7 @@ async function simpleTerminalTransition(params: {
         mailEffectId,
       );
 
-    await d1.batch([
+    const cancelStatements: D1PreparedStatement[] = [
       mutate,
       maybeRelease,
       audit,
@@ -1195,9 +1303,23 @@ async function simpleTerminalTransition(params: {
       enqueueCalendarCancelAudit,
       enqueueCancellationMail,
       enqueueCancellationMailAudit,
-    ]);
+    ];
+    const cancelAdminAudit = await buildBookingAdminAuditInsert(terminalAuditParams);
+    if (cancelAdminAudit) {
+      cancelStatements.push(cancelAdminAudit);
+      await runBatchWithAuditRetry(d1, cancelStatements, buildTerminalAudit, cancelStatements.length - 1);
+    } else {
+      await d1.batch(cancelStatements);
+    }
   } else {
-    await d1.batch([mutate, maybeRelease, audit]);
+    const terminalStatements: D1PreparedStatement[] = [mutate, maybeRelease, audit];
+    const terminalAdminAudit = await buildBookingAdminAuditInsert(terminalAuditParams);
+    if (terminalAdminAudit) {
+      terminalStatements.push(terminalAdminAudit);
+      await runBatchWithAuditRetry(d1, terminalStatements, buildTerminalAudit, terminalStatements.length - 1);
+    } else {
+      await d1.batch(terminalStatements);
+    }
   }
 
   const updated = await getBookingById(booking.id);

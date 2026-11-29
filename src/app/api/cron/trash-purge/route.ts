@@ -1,5 +1,6 @@
 import { TRASH_PURGE_BATCH_LIMIT } from "@/features/publishing/lifecycle";
 import { purgeExpiredTrash } from "@/features/trash/service";
+import { AUDIT_PRUNE_BATCH_LIMIT, pruneAuditLog } from "@/features/audit/service";
 import { archiveEndedCampaigns } from "@/features/landing-pages/service";
 import { revalidatePath } from "next/cache";
 import { isValidDrainToken } from "@/lib/email/drain-token";
@@ -12,8 +13,9 @@ import { isValidDrainToken } from "@/lib/email/drain-token";
 // wrong token, or a GET) gets a 404. Deletes (a few per type per run) items
 // trashed longer than the retention window, with the same dependency checks
 // as manual permanent delete — protected items stay in Trash and stay flagged.
-// Private, no-store, and excluded from the sitemap/prewarm (neither lists
-// /api/* paths).
+// Also prunes audit rows older than the audit retention window (small bounded
+// batch with a chained checkpoint row). Private, no-store, and excluded from
+// the sitemap/prewarm (neither lists /api/* paths).
 // ============================================================================
 
 export const dynamic = "force-dynamic";
@@ -37,8 +39,12 @@ export async function POST(request: Request) {
     revalidatePath("/sitemap.xml");
     revalidatePath("/admin/content");
   }
+  // Audit retention (400-day window): prune old rows in a small bounded
+  // batch. Each prune appends a chained checkpoint row so verification
+  // stays anchored on the oldest surviving row.
+  const auditRetention = await pruneAuditLog(now, AUDIT_PRUNE_BATCH_LIMIT);
   return Response.json(
-    { purged, archivedCampaigns: archivedIds.length },
+    { purged, archivedCampaigns: archivedIds.length, prunedAudit: auditRetention.pruned },
     { headers: { "Cache-Control": "private, no-store" } }
   );
 }
