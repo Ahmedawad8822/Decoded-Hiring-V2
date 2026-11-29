@@ -69,6 +69,8 @@ export const PUBLIC_IP_LIMITS = {
   booking: { endpoint: "booking", windowMinutes: 15, maxCount: 8 },
   /** Public analytics events (global budget is 50 per 15 min). */
   analytics: { endpoint: "analytics", windowMinutes: 15, maxCount: 20 },
+  /** CSP report-only endpoint (global budget is 50 per 15 min). */
+  csp: { endpoint: "csp", windowMinutes: 15, maxCount: 20 },
 } as const;
 
 export const UNKNOWN_CLIENT_IP = "unknown";

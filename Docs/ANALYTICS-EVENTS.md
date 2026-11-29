@@ -21,7 +21,7 @@ Only one mechanism: the first-party **business-event ledger**, table `business_e
 |---|---|
 | `id` | `bev_<18 hex>`; reconstructed rows use `bev_recon_<historyId>...` |
 | `dedupe_key` | **Unique.** `INSERT OR IGNORE` makes every write idempotent (see section 4) |
-| `event_name` | One of the names below (14 with the two landing-page events). Unknown names are rejected by zod and ignored when summarising |
+| `event_name` | One of the names below (15 with the two landing-page events and `csp_violation`). Unknown names are rejected by zod and ignored when summarising |
 | `subject_type`, `subject_id` | `OFFER`, `BOOKING_TYPE`, `BOOKING`, `ORDER`, `PUBLIC` and its id |
 | `offer_id`, `booking_type_id`, `booking_id`, `order_id` | Denormalised links (indexed except `booking_type_id`) |
 | `route`, `surface` | Page and UI placement (max 180 and 120 chars) |
@@ -35,6 +35,7 @@ Privacy guard (`safeMetadata`): a metadata **key** matching `email|name|phone|no
 | Event | Trigger (code) | Subject | Properties (`metadata` plus columns) | Reconstructible |
 |---|---|---|---|---|
 | `offer_cta_clicked` | Click on a tracked offer link on `/coaching` or `/workshop`: `recordPublicOfferCta` | `OFFER` | route (`/coaching` or `/workshop`), surface (`hero-primary`, `hero-secondary`, `inline`); metadata `target` (`schedule`, `lead`, `contact`, `checkout`), `offer_kind`, `access_mode`; `offer_id`, `booking_type_id` | No |
+| `csp_violation` | Report-only CSP violation POSTed to `/api/csp-report` (`src/features/csp/service.ts`, aggregated per directive/origin/UTC hour) | `PUBLIC` | route = document path (no query), surface = effective directive; metadata `blocked_origin` (origin only), `effective_directive`, `document_path`, `line`, `column` | No |
 | `landing_page_viewed` | First view of a live campaign page `/go/[slug]`: `recordLandingPageView` (client island, once per load) | `PUBLIC` | `subject_id` = landing page id, route `/go/<slug>`, surface `landing-page`; metadata `target_kind` (`offer`, `course`, `guide`) | No |
 | `landing_page_cta_clicked` | Click on a landing-page CTA (`TrackedLandingCta`): `recordLandingPageCta` | `PUBLIC` | `subject_id` = landing page id, `offer_id` when the target is an offer, route `/go/<slug>`, surface (`hero`, `cta_band`, `target_summary`, `sticky`); metadata `target_kind`, `cta_surface` | No |
 | `booking_started` | First interaction with the public scheduler form (once per page load): `recordPublicBookingStarted` | `BOOKING_TYPE` | route, surface `public-scheduler`; metadata `offer_kind`, `access_mode`; offer and booking type ids | No |
@@ -59,6 +60,7 @@ Booking events fire only when the committed row matches the intended `version` a
 | `landing_page_viewed` | `landing-view:<eventKey>` (client `crypto.randomUUID()` per page load) |
 | `landing_page_cta_clicked` | `landing-cta:<eventKey>` (client `crypto.randomUUID()` per click) |
 | `booking_started` | `public-booking:<eventKey>:started` (`eventKey` = the form's `requestKey`) |
+| `csp_violation` | `csp:<directive>:<blockedOrigin>:<utcHour>` (one row per bucket per hour) |
 | `slot_held` | `public-slot:<acquisitionKey>:held` |
 | Booking lifecycle | `booking-history:<booking_history.id>:<event_name>` |
 | Order lifecycle | `order-history:<order_history.id>:<event_name>` |
@@ -66,6 +68,8 @@ Booking events fire only when the committed row matches the intended `version` a
 Live writes and reconciliation use the **same** history-based keys, so a reconstructed row can never duplicate a live one. The three public events have no history source and are lost if their write fails or is rate-limited.
 
 ## 5. Rate limits and abuse controls
+
+CSP reports (`csp_violation`) use the same shape with their own buckets: per-IP **20 per 15 min** (`ip:csp:<hash>`, `PUBLIC_IP_LIMITS.csp`) then a shared **50 per 15 min** (`csp:reports`, `CSP_REPORT_BUDGET`); repeats of one (directive, origin) pair within a UTC hour share a dedupe key, so steady-state noise costs no extra row.
 
 Applies to the browser-triggered events (`offer_cta_clicked`, `booking_started`, `landing_page_viewed`, `landing_page_cta_clicked`); `slot_held` is already behind the booking admission limits. Order in `admitPublicAnalytics` (`public-actions.ts`):
 

@@ -44,8 +44,32 @@ const contentSecurityPolicy = [
   ...(isProd ? ["upgrade-insecure-requests"] : []),
 ].join("; ");
 
+// Report-only twin of the enforced policy with a stricter script-src (no
+// 'unsafe-inline') so violations are observed without breaking the site.
+// report-uri keeps legacy browsers reporting; Reporting-Endpoints is the
+// modern channel. Both point at the same first-party collector.
+const reportOnlyCsp = [
+  "default-src 'self'",
+  "script-src 'self' https://www.youtube.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "frame-src https://www.youtube-nocookie.com",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+  "worker-src 'self' blob:",
+  "upgrade-insecure-requests",
+  "report-uri /api/csp-report",
+  "report-to csp",
+].join("; ");
+
 const securityHeaders = [
   { key: "Content-Security-Policy", value: contentSecurityPolicy },
+  { key: "Content-Security-Policy-Report-Only", value: reportOnlyCsp },
+  { key: "Reporting-Endpoints", value: 'csp="/api/csp-report"' },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "SAMEORIGIN" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
