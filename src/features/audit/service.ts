@@ -389,43 +389,69 @@ export async function listAdminAudit(opts: {
   };
 }
 
+/** Rows fetched per verification page (oldest first, insertion order). */
+export const AUDIT_VERIFY_PAGE_SIZE = 500;
+/** Safety cap on rows walked by one verification (reported via `capped`). */
+export const AUDIT_VERIFY_MAX_ROWS = 100_000;
+
 export type AuditChainVerification =
-  | { ok: true; checked: number; genesisSkipped: number }
+  | { ok: true; checked: number; genesisSkipped: number; capped: boolean }
   | {
       ok: false;
       checked: number;
       genesisSkipped: number;
+      capped: boolean;
       brokenRowId: string;
       reason: string;
     };
 
 /**
- * Verify the tamper-evident chain over the newest `limit` rows (rowid
- * order). Every chained row's stored row_hash must recompute. Linkage: each
- * chained row's prev_hash must match the nearest preceding chained row —
- * except where retention pruning removed rows, in which case prev_hash must
- * match a checkpoint tip recorded by the prune that removed them (a gap with
- * no checkpoint in the window fails). Genesis rows (NULL hashes, written
+ * Verify the tamper-evident chain anchored at the OLDEST retained row and
+ * walking forward to the newest, paging oldest-first in
+ * AUDIT_VERIFY_PAGE_SIZE-row pages. Every chained row's stored row_hash must
+ * recompute. Linkage: each chained row's prev_hash must match the previous
+ * chained row — except where retention pruning removed rows, in which case
+ * prev_hash must match a checkpoint tip recorded by the prune that removed
+ * them (a gap with no checkpoint fails). Genesis rows (NULL hashes, written
  * before the cutover) are transparent to linkage and only counted. The
- * oldest chained row in a complete fetch must start at GENESIS or at a
- * checkpoint tip. In a truncated fetch the window edge links to an
- * un-fetched predecessor and its linkage is skipped (its hash is still
- * checked); pass a larger limit for a conclusive full-table verification.
+ * oldest chained row must start at GENESIS or at a checkpoint tip. At most
+ * `limit` (default AUDIT_VERIFY_MAX_ROWS) oldest rows are walked; when the
+ * table holds more, `capped` is true and only that oldest prefix was
+ * checked.
  */
 export async function verifyAuditChain(opts?: { limit?: number }): Promise<AuditChainVerification> {
-  const limit = Math.max(1, Math.min(5000, Math.floor(opts?.limit ?? 1000) || 1000));
+  const cap = Math.max(
+    1,
+    Math.min(
+      AUDIT_VERIFY_MAX_ROWS,
+      Math.floor(opts?.limit ?? AUDIT_VERIFY_MAX_ROWS) || AUDIT_VERIFY_MAX_ROWS,
+    ),
+  );
   const db = await getDb();
-  const newestFirst = await db
-    .select()
-    .from(adminAuditLog)
-    .orderBy(sql`admin_audit_log.rowid DESC`)
-    .limit(limit + 1);
-  const anchor = newestFirst.length > limit ? newestFirst[newestFirst.length - 1] : null;
-  const window = (anchor ? newestFirst.slice(0, -1) : newestFirst).reverse();
+  const rows: AdminAuditLogRow[] = [];
+  for (let offset = 0; rows.length < cap; offset += AUDIT_VERIFY_PAGE_SIZE) {
+    const page = await db
+      .select()
+      .from(adminAuditLog)
+      .orderBy(sql`admin_audit_log.rowid ASC`)
+      .limit(Math.min(AUDIT_VERIFY_PAGE_SIZE, cap - rows.length))
+      .offset(offset);
+    rows.push(...page);
+    if (page.length < AUDIT_VERIFY_PAGE_SIZE) break;
+  }
+  let capped = false;
+  if (rows.length >= cap) {
+    const extra = await db
+      .select({ id: adminAuditLog.id })
+      .from(adminAuditLog)
+      .orderBy(sql`admin_audit_log.rowid ASC`)
+      .limit(1)
+      .offset(cap);
+    capped = extra.length > 0;
+  }
 
-  let genesisSkipped = 0;
   const checkpointTips = new Set<string>();
-  for (const row of window) {
+  for (const row of rows) {
     if (row.action === AUDIT_CHECKPOINT_ACTION && row.details) {
       try {
         const parsed = JSON.parse(row.details) as { tipHash?: unknown };
@@ -438,25 +464,16 @@ export async function verifyAuditChain(opts?: { limit?: number }): Promise<Audit
 
   // Genesis rows are transparent to linkage: each chained row must link to
   // the nearest preceding CHAINED row (genesis rows carry no hash to link).
-  // The anchor (one extra row fetched before the window) links a truncated
-  // window to its un-fetched predecessor; without it the window edge is
-  // unverifiable and skipped. A complete fetch (no anchor) must start at
-  // GENESIS or at a retention checkpoint tip.
-  const chainedInWindow = window.filter(
-    (row): row is AdminAuditLogRow & { rowHash: string; prevHash: string } =>
-      row.rowHash != null && row.prevHash != null,
-  );
-  genesisSkipped = window.length - chainedInWindow.length;
-  const chainedPredecessor: Array<AdminAuditLogRow | null> = chainedInWindow.map((row) => {
-    const idx = window.indexOf(row);
-    for (let j = idx - 1; j >= 0; j -= 1) {
-      if (window[j].rowHash != null) return window[j];
+  // The oldest chained row must start at GENESIS or at a retention
+  // checkpoint tip.
+  let genesisSkipped = 0;
+  let verified = 0;
+  let prevHash: string | null = null;
+  for (const row of rows) {
+    if (row.rowHash == null || row.prevHash == null) {
+      genesisSkipped += 1;
+      continue;
     }
-    return anchor;
-  });
-
-  for (let i = 0; i < chainedInWindow.length; i += 1) {
-    const row = chainedInWindow[i];
     const expected = await sha256Hex(
       row.prevHash +
         canonicalAuditJson({
@@ -473,8 +490,9 @@ export async function verifyAuditChain(opts?: { limit?: number }): Promise<Audit
     if (expected !== row.rowHash) {
       return {
         ok: false,
-        checked: i,
+        checked: verified,
         genesisSkipped,
+        capped,
         brokenRowId: row.id,
         reason: "Row content does not match its stored hash.",
       };
@@ -484,34 +502,33 @@ export async function verifyAuditChain(opts?: { limit?: number }): Promise<Audit
     // gap is legitimate exactly when the dangling prev matches a checkpoint
     // tip recorded by the prune that removed those rows. Anything else —
     // a deleted row with no checkpoint — fails here.
-    if (checkpointTips.has(row.prevHash)) continue;
-    const predecessor = chainedPredecessor[i];
-    if (predecessor?.rowHash != null) {
-      if (row.prevHash !== predecessor.rowHash) {
+    if (!checkpointTips.has(row.prevHash)) {
+      if (prevHash == null) {
+        if (row.prevHash !== GENESIS_PREV_HASH) {
+          return {
+            ok: false,
+            checked: verified,
+            genesisSkipped,
+            capped,
+            brokenRowId: row.id,
+            reason: "Oldest audit row links to neither the genesis nor a retention checkpoint.",
+          };
+        }
+      } else if (row.prevHash !== prevHash) {
         return {
           ok: false,
-          checked: i,
+          checked: verified,
           genesisSkipped,
+          capped,
           brokenRowId: row.id,
           reason: "Row does not link to the previous audit row.",
         };
       }
-    } else if (predecessor == null && anchor == null) {
-      if (row.prevHash !== GENESIS_PREV_HASH) {
-        return {
-          ok: false,
-          checked: i,
-          genesisSkipped,
-          brokenRowId: row.id,
-          reason: "Oldest audit row links to neither the genesis nor a retention checkpoint.",
-        };
-      }
     }
-    // Else: truncated window edge (predecessor is a genesis anchor or the
-    // un-fetched prefix) — linkage is unverifiable for this one row; its own
-    // hash is still checked above.
+    prevHash = row.rowHash;
+    verified += 1;
   }
-  return { ok: true, checked: window.length, genesisSkipped };
+  return { ok: true, checked: rows.length, genesisSkipped, capped };
 }
 
 export type AuditPruneResult = { pruned: number; checkpointId: string | null };
@@ -520,6 +537,9 @@ export type AuditPruneResult = { pruned: number; checkpointId: string | null };
  * Delete audit rows older than AUDIT_RETENTION_DAYS (checkpoint rows
  * exempt), oldest first, bounded per run. Appends a chained checkpoint row
  * recording the newest pruned row's hash so verification stays anchored.
+ * The deletes and the checkpoint commit as ONE D1 batch (a single
+ * transaction, retried on chain conflicts), so the trail is never left
+ * pruned without its checkpoint.
  */
 export async function pruneAuditLog(
   now: Date = new Date(),
@@ -547,41 +567,66 @@ export async function pruneAuditLog(
     if (row.rowHash) tipHash = row.rowHash;
   }
   const ids = candidates.map((r) => r.id);
-  for (let i = 0; i < ids.length; i += 90) {
-    await db.delete(adminAuditLog).where(inArray(adminAuditLog.id, ids.slice(i, i + 90)));
-  }
 
+  // Deletes and the checkpoint MUST commit together: they run as ONE D1
+  // batch (a single transaction), so a concurrent append that takes the tip
+  // first collides on UNIQUE(prev_hash), the whole batch rolls back, and the
+  // next attempt re-reads the tip — deletes are never left committed without
+  // their checkpoint. Retried up to 3 times on a chain conflict.
   const checkpointId = `aud_${crypto.randomUUID()}`;
   const createdAt = floorToSeconds(new Date());
-  const prevHash = (await readAuditTip(db)) ?? GENESIS_PREV_HASH;
   const details = JSON.stringify({
     pruned: candidates.length,
     prunedThrough: cutoff.toISOString(),
     tipHash,
   });
-  const rowHash = await sha256Hex(
-    prevHash +
-      canonicalAuditJson({
-        id: checkpointId,
-        actorId: "system",
-        action: AUDIT_CHECKPOINT_ACTION,
-        entityType: "audit",
-        entityId: "retention",
-        details,
-        createdAtMs: createdAt.getTime(),
-        prevHash,
-      }),
-  );
-  await db.insert(adminAuditLog).values({
-    id: checkpointId,
-    actorId: "system",
-    action: AUDIT_CHECKPOINT_ACTION,
-    entityType: "audit",
-    entityId: "retention",
-    details,
-    createdAt,
-    prevHash,
-    rowHash,
-  });
-  return { pruned: candidates.length, checkpointId };
+  const buildDeletes = () => {
+    const statements: BatchItem<"sqlite">[] = [];
+    for (let i = 0; i < ids.length; i += 90) {
+      statements.push(
+        db.delete(adminAuditLog).where(inArray(adminAuditLog.id, ids.slice(i, i + 90))) as BatchItem<"sqlite">,
+      );
+    }
+    return statements;
+  };
+  for (let attempt = 0; ; attempt += 1) {
+    const prevHash = (await readAuditTip(db)) ?? GENESIS_PREV_HASH;
+    const rowHash = await sha256Hex(
+      prevHash +
+        canonicalAuditJson({
+          id: checkpointId,
+          actorId: "system",
+          action: AUDIT_CHECKPOINT_ACTION,
+          entityType: "audit",
+          entityId: "retention",
+          details,
+          createdAtMs: createdAt.getTime(),
+          prevHash,
+        }),
+    );
+    const checkpointInsert = db.insert(adminAuditLog).values({
+      id: checkpointId,
+      actorId: "system",
+      action: AUDIT_CHECKPOINT_ACTION,
+      entityType: "audit",
+      entityId: "retention",
+      details,
+      createdAt,
+      prevHash,
+      rowHash,
+    }) as BatchItem<"sqlite">;
+    try {
+      // Non-empty at runtime: at least one delete chunk (candidates is
+      // non-empty) plus the checkpoint insert.
+      const statements = [...buildDeletes(), checkpointInsert] as unknown as [
+        BatchItem<"sqlite">,
+        ...BatchItem<"sqlite">[],
+      ];
+      await db.batch(statements);
+      return { pruned: candidates.length, checkpointId };
+    } catch (error: unknown) {
+      if ((isAuditChainConflict(error) || isUniqueConstraintError(error)) && attempt < 3) continue;
+      throw error;
+    }
+  }
 }

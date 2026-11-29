@@ -23,9 +23,10 @@ export function VerifyAuditLog() {
       if (res.data.ok) {
         const genesis =
           res.data.genesisSkipped > 0 ? ` (${res.data.genesisSkipped} pre-chain rows skipped)` : "";
+        const capped = res.data.capped ? " (very large log: oldest entries checked)" : "";
         setResult({
           ok: true,
-          message: `Audit log verified — ${res.data.checked} ${res.data.checked === 1 ? "entry" : "entries"} checked${genesis}.`,
+          message: `Audit log verified — ${res.data.checked} ${res.data.checked === 1 ? "entry" : "entries"} checked${genesis}${capped}.`,
         });
       } else {
         setResult({

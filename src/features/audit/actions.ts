@@ -7,6 +7,8 @@ import { verifyAuditChain } from "./service";
 export async function verifyAuditChainAction() {
   return toActionResult(async () => {
     await requireAdmin();
-    return verifyAuditChain({});
+    // Full walk: anchor at the oldest retained row so the Studio button
+    // reports on the retention boundary, not just the newest rows.
+    return verifyAuditChain();
   }, "Could not verify the audit log");
 }

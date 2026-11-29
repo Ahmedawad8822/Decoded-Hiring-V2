@@ -20,7 +20,8 @@ import { markEmailVerified } from "./helpers/verified";
 // tests/admin-two-factor.test.ts.
 process.env.ADMIN_REQUIRE_2FA = "false";
 import { createRequire } from "node:module";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import { adminAuditLog, getDb, leadSubmissions, users } from "../src/lib/db";
 import { migrateLocalDb } from "../src/lib/db/migrate";
 import { disposeCloudflareBindings } from "../src/lib/cloudflare/bindings";
@@ -368,6 +369,154 @@ test("retention is a no-op when nothing is old enough", async () => {
   const pruned = await m.audit.pruneAuditLog(new Date(), 50);
   assert.equal(pruned.pruned, 0);
   assert.equal(pruned.checkpointId, null);
+});
+
+// --- 4. Concurrency + deep-chain tamper detection -----------------------------
+
+test("concurrent recordAdminAudit appends both land with a valid chain", async () => {
+  const aEntity = `race-a-${uid()}`;
+  const bEntity = `race-b-${uid()}`;
+  const [ra, rb] = await Promise.all([
+    m.audit.recordAdminAudit({
+      actorId: adminId,
+      action: "guide.publish",
+      entityType: "guide",
+      entityId: aEntity,
+    }),
+    m.audit.recordAdminAudit({
+      actorId: adminId,
+      action: "guide.publish",
+      entityType: "guide",
+      entityId: bEntity,
+    }),
+  ]);
+  assert.equal(ra, true, "first concurrent append lands (retrying on a tip collision)");
+  assert.equal(rb, true, "second concurrent append lands (retrying on a tip collision)");
+  const rowsA = await rowsFor("guide", aEntity);
+  const rowsB = await rowsFor("guide", bEntity);
+  assert.equal(rowsA.length, 1);
+  assert.equal(rowsB.length, 1);
+  assert.notEqual(rowsA[0].prevHash, rowsB[0].prevHash, "the loser retried onto a fresh tip");
+  assert.equal((await m.audit.verifyAuditChain({})).ok, true);
+});
+
+test("concurrent batchWithChainedAudit appends both land with a valid chain", async () => {
+  const id1 = await seedLead("NEW");
+  const id2 = await seedLead("NEW");
+  const [r1, r2] = await Promise.all([
+    m.leads.reviewLeadAction(id1, "NEW"),
+    m.leads.reviewLeadAction(id2, "NEW"),
+  ]);
+  assert.ok(r1.ok, JSON.stringify(r1));
+  assert.ok(r2.ok, JSON.stringify(r2));
+  assert.equal((await rowsFor("lead", id1)).length, 1);
+  assert.equal((await rowsFor("lead", id2)).length, 1);
+  assert.equal((await m.audit.verifyAuditChain({})).ok, true);
+});
+
+test("prune racing an append still leaves a verifiable chain", async () => {
+  const now = new Date();
+  const old = new Date(now.getTime() - 401 * 24 * 60 * 60 * 1000);
+  await m.audit.recordAdminAudit({
+    actorId: adminId,
+    action: "guide.publish",
+    entityType: "guide",
+    entityId: `race-old-${uid()}`,
+    createdAt: old,
+  });
+  const [pruned, appended] = await Promise.all([
+    m.audit.pruneAuditLog(now, 50),
+    m.audit.recordAdminAudit({
+      actorId: adminId,
+      action: "guide.publish",
+      entityType: "guide",
+      entityId: `race-new-${uid()}`,
+    }),
+  ]);
+  // The prune never throws on a lost tip race: its atomic batch rolls back
+  // and retries, so deletes are never committed without their checkpoint.
+  assert.equal(appended, true, "the racing append lands");
+  if (pruned.pruned > 0) {
+    assert.ok(pruned.checkpointId, "a prune that deleted rows also wrote its checkpoint");
+  }
+  assert.equal((await m.audit.verifyAuditChain({})).ok, true);
+});
+
+test("verification detects tampering in the oldest retained row past 1,000 rows", async () => {
+  const db = await getDb();
+  // One production-computed probe exposes the live tip without writing; the
+  // rest of the chain is built locally over the service's canonical form
+  // (array JSON of the immutable fields) and inserted in batches — no tip
+  // read per row. The immediate verify below self-checks the local encoding.
+  const probe = await m.audit.computeChainedAuditValues(db, {
+    actorId: adminId,
+    action: "guide.publish",
+    entityType: "guide",
+    entityId: `bulk-probe-${uid()}`,
+  });
+  const prefix = `bulk-${uid()}`;
+  const createdAt = new Date(Math.floor(Date.now() / 1000) * 1000);
+  const createdAtMs = createdAt.getTime();
+  const COUNT = 1100;
+  const enc = new TextEncoder();
+  let prev = probe.prevHash;
+  const statements: BatchItem<"sqlite">[] = [];
+  for (let i = 0; i < COUNT; i += 1) {
+    const id = `aud_${prefix}_${i}`;
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      enc.encode(
+        prev + JSON.stringify([id, adminId, "guide.publish", "guide", `${prefix}-${i}`, "", createdAtMs, prev]),
+      ),
+    );
+    const rowHash = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    statements.push(
+      m.audit.buildAdminAuditStatement(db, {
+        id,
+        actorId: adminId,
+        action: "guide.publish",
+        entityType: "guide",
+        entityId: `${prefix}-${i}`,
+        details: null,
+        createdAt,
+        createdAtMs,
+        prevHash: prev,
+        rowHash,
+      }) as BatchItem<"sqlite">,
+    );
+    prev = rowHash;
+  }
+  for (let i = 0; i < statements.length; i += 25) {
+    await db.batch(statements.slice(i, i + 25) as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]]);
+  }
+
+  const [{ total }] = await db
+    .select({ total: sql<number>`count(*)` })
+    .from(adminAuditLog)
+    .where(sql`${adminAuditLog.rowHash} IS NOT NULL`);
+  assert.ok(Number(total) > 1000, `table holds more than 1,000 chained rows (got ${total})`);
+  assert.equal((await m.audit.verifyAuditChain({})).ok, true, "bulk chain verifies before tampering");
+
+  const [oldest] = await db
+    .select()
+    .from(adminAuditLog)
+    .where(sql`${adminAuditLog.rowHash} IS NOT NULL`)
+    .orderBy(sql`admin_audit_log.rowid ASC`)
+    .limit(1);
+  assert.ok(oldest?.rowHash, "there is an oldest chained row");
+  await db
+    .update(adminAuditLog)
+    .set({ details: `{"tampered":true}` })
+    .where(eq(adminAuditLog.id, oldest.id));
+
+  const broken = await m.audit.verifyAuditChain({});
+  assert.equal(broken.ok, false, "tampering the oldest retained row is detected past 1,000 rows");
+  assert.ok(!broken.ok && broken.brokenRowId === oldest.id);
+
+  await db.update(adminAuditLog).set({ details: oldest.details }).where(eq(adminAuditLog.id, oldest.id));
+  assert.equal((await m.audit.verifyAuditChain({})).ok, true, "chain verifies again after repair");
 });
 
 test("the trash-purge cron route also prunes audit rows in its bounded batch", async () => {

@@ -127,6 +127,9 @@ export async function transitionLead(input: {
         params: [id, to, nowSec],
       });
       try {
+        // A D1 batch runs as one transaction, so no other transition can
+        // interleave between the UPDATE and the conditional audit INSERT in
+        // this same batch: they commit or roll back together.
         const results = await d1.batch([update(), auditInsert]);
         changed = Number((results[0]?.meta as { changes?: unknown } | undefined)?.changes ?? 0);
         break;

@@ -1,9 +1,14 @@
 import { TRASH_PURGE_BATCH_LIMIT } from "@/features/publishing/lifecycle";
 import { purgeExpiredTrash } from "@/features/trash/service";
-import { AUDIT_PRUNE_BATCH_LIMIT, pruneAuditLog } from "@/features/audit/service";
+import {
+  AUDIT_PRUNE_BATCH_LIMIT,
+  isAuditChainConflict,
+  pruneAuditLog,
+} from "@/features/audit/service";
 import { archiveEndedCampaigns } from "@/features/landing-pages/service";
 import { revalidatePath } from "next/cache";
 import { isValidDrainToken } from "@/lib/email/drain-token";
+import { isUniqueConstraintError } from "@/lib/db/sqlite-errors";
 
 // ============================================================================
 // INTERNAL TRASH PURGE ROUTE (§1 lifecycle auto-purge)
@@ -41,10 +46,22 @@ export async function POST(request: Request) {
   }
   // Audit retention (400-day window): prune old rows in a small bounded
   // batch. Each prune appends a chained checkpoint row so verification
-  // stays anchored on the oldest surviving row.
-  const auditRetention = await pruneAuditLog(now, AUDIT_PRUNE_BATCH_LIMIT);
+  // stays anchored on the oldest surviving row. A lost race against a
+  // concurrent append rolls the atomic prune batch back instead of half
+  // committing, so report it as "nothing pruned" (the next run retries)
+  // rather than 500ing the cron.
+  let prunedAudit = 0;
+  try {
+    prunedAudit = (await pruneAuditLog(now, AUDIT_PRUNE_BATCH_LIMIT)).pruned;
+  } catch (error) {
+    if (isAuditChainConflict(error) || isUniqueConstraintError(error)) {
+      prunedAudit = 0;
+    } else {
+      throw error;
+    }
+  }
   return Response.json(
-    { purged, archivedCampaigns: archivedIds.length, prunedAudit: auditRetention.pruned },
+      { purged, archivedCampaigns: archivedIds.length, prunedAudit },
     { headers: { "Cache-Control": "private, no-store" } }
   );
 }
