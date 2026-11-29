@@ -486,8 +486,13 @@ test("BOOKING 08.2: transition batches never claim/version-bump before lease pre
 
   assert.match(
     source,
-    /await d1\.batch\(\[\s*consume,\s*confirm,\s*audit,[\s\S]*?\]\);/,
+    /const confirmStatements[^=]*=\s*\[\s*consume,\s*confirm,\s*audit,/,
     "confirmation must consume the lease before mutating the booking, with later outbox writes in the same batch",
+  );
+  assert.match(
+    source,
+    /confirmStatements\.push\(confirmAdminAudit\)/,
+    "the admin audit row must join the same confirmation batch (atomic admin audit)",
   );
   assert.match(
     source,

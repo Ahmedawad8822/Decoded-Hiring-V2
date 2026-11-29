@@ -1,5 +1,7 @@
 import { getDb, fieldNotes, fieldNoteRevisions, slugRedirects, FieldNote, FieldNoteRevision } from "@/lib/db";
 import { and, desc, eq, isNull, ne } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import { batchWithChainedAudit } from "@/features/audit/service";
 import { CreateFieldNoteInput, UpdateFieldNoteInput } from "./types";
 import { resolvePreviewAccess } from "@/features/publishing/preview";
 import {
@@ -48,7 +50,7 @@ export async function getPublishedFieldNotes(): Promise<FieldNote[]> {
 
 export async function getPublicFieldNoteBySlug(
   slug: string,
-  options?: { preview?: boolean; session?: { user?: { id?: string; role?: string | null } } | null }
+  options?: { preview?: boolean; session?: { user?: { id?: string; role?: string | null; twoFactorEnabled?: boolean | null } } | null }
 ): Promise<FieldNote | null> {
   const db = await getDb();
   const note = await db.select().from(fieldNotes).where(eq(fieldNotes.slug, slug)).get();
@@ -404,7 +406,8 @@ export async function restoreFieldNoteFromTrash(id: string): Promise<FieldNote> 
  */
 export async function deleteFieldNotePermanently(
   id: string,
-  confirmTitle: string
+  confirmTitle: string,
+  audit?: { actorId: string; viaPurge?: boolean }
 ): Promise<{ title: string; slug: string; oldSlugs: string[] }> {
   const db = await getDb();
   const current = await getAdminFieldNoteById(id);
@@ -424,15 +427,32 @@ export async function deleteFieldNotePermanently(
     .from(slugRedirects)
     .where(and(eq(slugRedirects.entityType, "field_note"), eq(slugRedirects.entityId, id)));
 
-  // One D1 transaction: revisions + redirects + row. R2/media-row cleanup
-  // follows and is best-effort.
-  await db.batch([
+  // One D1 transaction: revisions + redirects + row (+ audit when the actor
+  // is known, so a permanent delete never lands without its audit row).
+  // R2/media-row cleanup follows and is best-effort.
+  const statements: [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]] = [
     db.delete(fieldNoteRevisions).where(eq(fieldNoteRevisions.fieldNoteId, id)),
     db
       .delete(slugRedirects)
       .where(and(eq(slugRedirects.entityType, "field_note"), eq(slugRedirects.entityId, id))),
     db.delete(fieldNotes).where(eq(fieldNotes.id, id)),
-  ]);
+  ];
+  if (audit) {
+    await batchWithChainedAudit(db, statements, {
+      actorId: audit.actorId,
+      action: "field_note.delete",
+      entityType: "field_note",
+      entityId: id,
+      details: {
+        title: current.title,
+        slug: current.slug,
+        permanent: true,
+        ...(audit.viaPurge ? { via: "purge" as const } : {}),
+      },
+    });
+  } else {
+    await db.batch(statements);
+  }
 
   await deleteMediaIfUnreferenced(mediaKeys, {
     table: "field_notes",

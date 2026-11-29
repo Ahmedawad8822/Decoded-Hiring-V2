@@ -6,6 +6,7 @@ import { z } from "zod";
 import { reconcileDurableBusinessEvents } from "@/features/analytics/service";
 import { getAdminCourseById } from "@/features/courses/service";
 import { getOfferById } from "@/features/offers/service";
+import { coursePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import { requireAdmin } from "@/lib/auth";
 import { createCommerceAdminOperations } from "./admin-operations";
 import {
@@ -42,7 +43,12 @@ async function refreshCourseSalesForOffer(id: unknown): Promise<void> {
   const offer = await getOfferById(id);
   if (!offer?.courseId) return;
   const course = await getAdminCourseById(offer.courseId);
-  if (course) revalidatePath(`/courses/${course.slug}`);
+  if (!course) return;
+  revalidatePath(`/courses/${course.slug}`);
+  // Offer access/pricing renders on the linked sales page when it is live.
+  if (course.status === "published") {
+    await queueIndexNowPaths(coursePaths(course.slug));
+  }
 }
 
 async function runMutation<T>(
@@ -51,6 +57,8 @@ async function runMutation<T>(
   const result = await operation();
   if (result.ok) {
     refreshCommerce();
+    // Offer and booking-type mutations change the public /courses list.
+    await queueIndexNowPaths(["/courses"]);
     await refreshCourseSalesForOffer(
       (result.data as { id?: unknown } | undefined)?.id,
     );
@@ -74,7 +82,12 @@ export async function updateOfferAdminAction(input: unknown) {
   const result = await runMutation(() => operations.updateOffer(input));
   if (result.ok && before?.courseId) {
     const beforeCourse = await getAdminCourseById(before.courseId).catch(() => null);
-    if (beforeCourse) revalidatePath(`/courses/${beforeCourse.slug}`);
+    if (beforeCourse) {
+      revalidatePath(`/courses/${beforeCourse.slug}`);
+      if (beforeCourse.status === "published") {
+        await queueIndexNowPaths(coursePaths(beforeCourse.slug));
+      }
+    }
   }
   return result;
 }

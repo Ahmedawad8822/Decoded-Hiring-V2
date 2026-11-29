@@ -3,6 +3,7 @@
 import { publicErrorMessage } from "@/lib/errors";
 import { requireAdmin } from "@/lib/auth";
 import { recordAdminAudit } from "@/features/audit/service";
+import { coursePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import { revalidatePath } from "next/cache";
 import * as courseService from "./service";
 import {
@@ -44,6 +45,11 @@ function revalidateCourseSalesPaths(oldSlug?: string | null, newSlug?: string | 
 export async function revalidateCourseSales(courseId: string): Promise<void> {
   const course = await courseService.getAdminCourseById(courseId);
   revalidateCourseSalesPaths(course?.slug, course?.slug);
+  // Curriculum edits change the public sales page; ping it when the course
+  // is live. Draft-course edits stay unqueued.
+  if (course?.status === "published") {
+    await queueIndexNowPaths(coursePaths(course.slug));
+  }
 }
 
 export async function createCourseAction(
@@ -79,6 +85,9 @@ export async function updateCourseAction(
     revalidatePath("/admin/courses");
     revalidatePath(`/learn/courses/${updated.slug}`);
     revalidateCourseSalesPaths(before?.slug, updated.slug);
+    if (updated.status === "published") {
+      await queueIndexNowPaths(coursePaths(updated.slug, before ? [before.slug] : []));
+    }
     return { ok: true, data: { id: updated.id, slug: updated.slug } };
   } catch (err: unknown) {
     return fail(err, "Failed to update course");
@@ -88,11 +97,11 @@ export async function updateCourseAction(
 export async function publishCourseAction(id: string): Promise<ActionState<{ slug: string }>> {
   try {
     const session = await requireAdmin();
-    const course = await courseService.publishCourse(id);
-    await recordAdminAudit({ actorId: session.user.id, action: "course.publish", entityType: "course", entityId: id, details: { slug: course.slug, status: "published" } });
+    const course = await courseService.publishCourse(id, session.user.id);
     revalidatePath("/admin/courses");
     revalidatePath(`/learn/courses/${course.slug}`);
     revalidateCourseSalesPaths(course.slug, course.slug);
+    await queueIndexNowPaths(coursePaths(course.slug));
     return { ok: true, data: { slug: course.slug } };
   } catch (err: unknown) {
     return fail(err, "Failed to publish course");
@@ -102,10 +111,11 @@ export async function publishCourseAction(id: string): Promise<ActionState<{ slu
 export async function unpublishCourseAction(id: string): Promise<ActionState<{ slug: string }>> {
   try {
     const session = await requireAdmin();
-    const course = await courseService.unpublishCourse(id);
-    await recordAdminAudit({ actorId: session.user.id, action: "course.unpublish", entityType: "course", entityId: id, details: { slug: course.slug, status: "draft" } });
+    const course = await courseService.unpublishCourse(id, session.user.id);
     revalidatePath("/admin/courses");
     revalidateCourseSalesPaths(course.slug, course.slug);
+    // The sales page just left the public index — ping it for removal.
+    await queueIndexNowPaths(coursePaths(course.slug));
     return { ok: true, data: { slug: course.slug } };
   } catch (err: unknown) {
     return fail(err, "Failed to unpublish course");
@@ -115,10 +125,10 @@ export async function unpublishCourseAction(id: string): Promise<ActionState<{ s
 export async function archiveCourseAction(id: string): Promise<ActionState<{ slug: string }>> {
   try {
     const session = await requireAdmin();
-    const course = await courseService.archiveCourse(id);
-    await recordAdminAudit({ actorId: session.user.id, action: "course.archive", entityType: "course", entityId: id, details: { slug: course.slug, status: "archived" } });
+    const course = await courseService.archiveCourse(id, session.user.id);
     revalidatePath("/admin/courses");
     revalidateCourseSalesPaths(course.slug, course.slug);
+    await queueIndexNowPaths(coursePaths(course.slug));
     return { ok: true, data: { slug: course.slug } };
   } catch (err: unknown) {
     return fail(err, "Failed to archive course");

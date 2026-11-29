@@ -28,6 +28,7 @@ import {
   isTrashExpired,
 } from "@/features/publishing/lifecycle";
 import { recordAdminAudit } from "@/features/audit/service";
+import { coursePaths, fieldNotePaths, guidePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import {
   deleteCoursePermanently,
   assertCourseDeletable,
@@ -173,14 +174,8 @@ const guideType: TrashableType = {
     return { type: "guide", id, slug: restored.slug, title: restored.title, status: restored.status, courseId: null, courseSlug: null };
   },
   async deletePermanently(id: string, actorId: string, confirmTitle: string): Promise<TrashMutationResult & { title: string; oldSlugs: string[] }> {
-    const deleted = await deleteGuidePermanently(id, confirmTitle);
-    await recordAdminAudit({
-      actorId,
-      action: "guide.delete",
-      entityType: "guide",
-      entityId: id,
-      details: { title: deleted.title, slug: deleted.slug, permanent: true },
-    });
+    // Atomic: the audit row commits in the same D1 batch as the delete.
+    const deleted = await deleteGuidePermanently(id, confirmTitle, { actorId });
     return { type: "guide", id, ...deleted, courseId: null, courseSlug: null };
   },
   async purgeExpired(now: Date, limit: number): Promise<number> {
@@ -195,15 +190,10 @@ const guideType: TrashableType = {
     let purged = 0;
     for (const row of rows) {
       try {
-        const deleted = await deleteGuidePermanently(row.id, row.title);
+        const deleted = await deleteGuidePermanently(row.id, row.title, { actorId: TRASH_PURGE_ACTOR_ID, viaPurge: true });
         purged += 1;
-        await recordAdminAudit({
-          actorId: TRASH_PURGE_ACTOR_ID,
-          action: "guide.delete",
-          entityType: "guide",
-          entityId: row.id,
-          details: { title: deleted.title, slug: deleted.slug, permanent: true, via: "purge" },
-        });
+        // Auto-purge is a permanent delete: ping the removed URL.
+        await queueIndexNowPaths(guidePaths(deleted.slug));
       } catch {
         // Protection or race: the item stays in Trash and stays flagged.
       }
@@ -253,14 +243,8 @@ const fieldNoteType: TrashableType = {
     return { type: "field_note", id, slug: restored.slug, title: restored.title, status: restored.status, courseId: null, courseSlug: null };
   },
   async deletePermanently(id: string, actorId: string, confirmTitle: string): Promise<TrashMutationResult & { title: string; oldSlugs: string[] }> {
-    const deleted = await deleteFieldNotePermanently(id, confirmTitle);
-    await recordAdminAudit({
-      actorId,
-      action: "field_note.delete",
-      entityType: "field_note",
-      entityId: id,
-      details: { title: deleted.title, slug: deleted.slug, permanent: true },
-    });
+    // Atomic: the audit row commits in the same D1 batch as the delete.
+    const deleted = await deleteFieldNotePermanently(id, confirmTitle, { actorId });
     return { type: "field_note", id, ...deleted, courseId: null, courseSlug: null };
   },
   async purgeExpired(now: Date, limit: number): Promise<number> {
@@ -275,15 +259,9 @@ const fieldNoteType: TrashableType = {
     let purged = 0;
     for (const row of rows) {
       try {
-        const deleted = await deleteFieldNotePermanently(row.id, row.title);
+        const deleted = await deleteFieldNotePermanently(row.id, row.title, { actorId: TRASH_PURGE_ACTOR_ID, viaPurge: true });
         purged += 1;
-        await recordAdminAudit({
-          actorId: TRASH_PURGE_ACTOR_ID,
-          action: "field_note.delete",
-          entityType: "field_note",
-          entityId: row.id,
-          details: { title: deleted.title, slug: deleted.slug, permanent: true, via: "purge" },
-        });
+        await queueIndexNowPaths(fieldNotePaths(deleted.slug));
       } catch {
         // Protection or race: the item stays in Trash and stays flagged.
       }
@@ -338,14 +316,8 @@ const courseType: TrashableType = {
     return { type: "course", id, slug: restored.slug, title: restored.title, status: restored.status, courseId: id, courseSlug: restored.slug };
   },
   async deletePermanently(id: string, actorId: string, confirmTitle: string): Promise<TrashMutationResult & { title: string; oldSlugs: string[] }> {
-    const deleted = await deleteCoursePermanently(id, confirmTitle);
-    await recordAdminAudit({
-      actorId,
-      action: "course.delete",
-      entityType: "course",
-      entityId: id,
-      details: { title: deleted.title, slug: deleted.slug, permanent: true },
-    });
+    // Atomic: the audit row commits in the same D1 batch as the delete.
+    const deleted = await deleteCoursePermanently(id, confirmTitle, { actorId });
     return { type: "course", id, ...deleted, courseId: id, courseSlug: deleted.slug };
   },
   async purgeExpired(now: Date, limit: number): Promise<number> {
@@ -360,15 +332,9 @@ const courseType: TrashableType = {
     let purged = 0;
     for (const row of rows) {
       try {
-        const deleted = await deleteCoursePermanently(row.id, row.title);
+        const deleted = await deleteCoursePermanently(row.id, row.title, { actorId: TRASH_PURGE_ACTOR_ID, viaPurge: true });
         purged += 1;
-        await recordAdminAudit({
-          actorId: TRASH_PURGE_ACTOR_ID,
-          action: "course.delete",
-          entityType: "course",
-          entityId: row.id,
-          details: { title: deleted.title, slug: deleted.slug, permanent: true, via: "purge" },
-        });
+        await queueIndexNowPaths(coursePaths(deleted.slug));
       } catch {
         // Protected (learners attached) or raced: stays in Trash, flagged.
       }
@@ -427,14 +393,8 @@ const lessonType: TrashableType = {
     return { type: "lesson", id, slug: restored.slug, title: restored.title, status: restored.status, courseId: restored.courseId, courseSlug: course?.slug ?? null };
   },
   async deletePermanently(id: string, actorId: string, confirmTitle: string): Promise<TrashMutationResult & { title: string; oldSlugs: string[] }> {
-    const deleted = await deleteLessonPermanently(id, confirmTitle);
-    await recordAdminAudit({
-      actorId,
-      action: "lesson.delete",
-      entityType: "lesson",
-      entityId: id,
-      details: { title: deleted.title, slug: deleted.slug, permanent: true },
-    });
+    // Atomic: the audit row commits in the same D1 batch as the delete.
+    const deleted = await deleteLessonPermanently(id, confirmTitle, { actorId });
     return { type: "lesson", id, ...deleted };
   },
   async purgeExpired(now: Date, limit: number): Promise<number> {
@@ -449,15 +409,8 @@ const lessonType: TrashableType = {
     let purged = 0;
     for (const row of rows) {
       try {
-        const deleted = await deleteLessonPermanently(row.id, row.title);
+        await deleteLessonPermanently(row.id, row.title, { actorId: TRASH_PURGE_ACTOR_ID, viaPurge: true });
         purged += 1;
-        await recordAdminAudit({
-          actorId: TRASH_PURGE_ACTOR_ID,
-          action: "lesson.delete",
-          entityType: "lesson",
-          entityId: row.id,
-          details: { title: deleted.title, slug: deleted.slug, permanent: true, via: "purge" },
-        });
       } catch {
         // Protected (learner data attached) or raced: stays in Trash, flagged.
       }
@@ -503,14 +456,9 @@ const pageType: TrashableType = {
     return { type: "page", id, slug: restored.slug, title: restored.title, status: restored.status, courseId: null, courseSlug: null };
   },
   async deletePermanently(id: string, actorId: string, confirmTitle: string): Promise<TrashMutationResult & { title: string; oldSlugs: string[] }> {
+    // Atomic: the audit row commits in the same D1 batch as the delete
+    // (written inside deletePagePermanently).
     const deleted = await deletePagePermanently(id, actorId, confirmTitle);
-    await recordAdminAudit({
-      actorId,
-      action: "page.delete",
-      entityType: "page",
-      entityId: id,
-      details: { title: deleted.title, slug: deleted.slug, permanent: true },
-    });
     return { type: "page", id, slug: deleted.slug, title: deleted.title, oldSlugs: [], courseId: null, courseSlug: null };
   },
   async purgeExpired(now: Date, limit: number): Promise<number> {

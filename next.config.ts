@@ -81,6 +81,15 @@ const nextConfig: NextConfig = {
   async rewrites() {
     return {
       beforeFiles: [
+        // IndexNow key file: /<key>.txt proves domain ownership to search
+        // engines (https://www.indexnow.org/documentation). The regex scope
+        // (8-128 hex chars) keeps /robots.txt and every other route
+        // untouched; the API route 404s unless the segment exactly equals
+        // the configured INDEXNOW_KEY.
+        {
+          source: "/:key([0-9a-fA-F]{8,128})\\.txt",
+          destination: "/api/indexnow-key/:key",
+        },
         {
           source: "/guides/:slug",
           has: [{ type: "query" as const, key: "preview", value: "true" }],
@@ -137,6 +146,11 @@ const nextConfig: NextConfig = {
       },
       {
         source: "/api/cron/email-drain",
+        headers: [{ key: "Cache-Control", value: "private, no-store" }],
+      },
+      // IndexNow drain is the same class of internal cron target.
+      {
+        source: "/api/cron/indexnow-drain",
         headers: [{ key: "Cache-Control", value: "private, no-store" }],
       },
       {

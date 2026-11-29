@@ -10,6 +10,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { fieldNotePaths, guidePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import { requireAdmin } from "@/lib/auth";
 import { getAdminGuideById } from "@/features/guides/service";
 import { getAdminFieldNoteById } from "@/features/field-notes/service";
@@ -129,7 +130,15 @@ export async function publishDraftAction(id: string) {
     const base = result.entityType === "guide" ? "/guides" : "/field-notes";
     revalidatePath(base);
     revalidatePath("/sitemap.xml");
-    if (published) revalidatePath(`${base}/${published.slug}`);
+    if (published) {
+      revalidatePath(`${base}/${published.slug}`);
+      // Editorial publish creates a live article: ping its public URLs.
+      const paths =
+        result.entityType === "guide"
+          ? guidePaths(published.slug)
+          : fieldNotePaths(published.slug);
+      await queueIndexNowPaths(paths);
+    }
     revalidatePath(`/admin/editorial/${id}`);
     revalidatePath("/admin/editorial");
     revalidatePath("/admin/content");

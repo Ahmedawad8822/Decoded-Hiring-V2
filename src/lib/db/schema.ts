@@ -369,6 +369,7 @@ export const landingPages = sqliteTable(
   (table) => [
     index("landing_pages_status_idx").on(table.status),
     index("landing_pages_trashed_at_idx").on(table.trashedAt),
+    index("landing_pages_starts_at_idx").on(table.startsAt),
     index("landing_pages_ends_at_idx").on(table.endsAt),
     index("landing_pages_target_offer_idx").on(table.targetOfferId),
     index("landing_pages_target_course_idx").on(table.targetCourseId),
@@ -1553,10 +1554,23 @@ export const adminAuditLog = sqliteTable(
     entityId: text("entity_id").notNull(),
     details: text("details"), // small JSON object, nullable
     createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+    // Tamper-evident hash chain (audit hardening): prev_hash is the row_hash
+    // of the previously appended row ("GENESIS" for the first chained row);
+    // row_hash = SHA-256(prev_hash || canonical JSON of the immutable
+    // fields). Rows written before the cutover keep NULL hashes and form the
+    // genesis segment — verification skips their hashes but still reports
+    // them. The UNIQUE index on prev_hash is the concurrency backstop: two
+    // concurrent appends that read the same tip collide here, so the loser's
+    // whole batch rolls back and retries with a fresh tip instead of
+    // silently forking the chain. SQLite allows multiple NULLs in a UNIQUE
+    // index, so genesis rows coexist.
+    prevHash: text("prev_hash"),
+    rowHash: text("row_hash"),
   },
   (table) => [
     index("admin_audit_log_entity_idx").on(table.entityType, table.entityId),
     index("admin_audit_log_created_idx").on(table.createdAt),
+    uniqueIndex("admin_audit_log_prev_hash_unique").on(table.prevHash),
   ]
 );
 
@@ -1718,3 +1732,30 @@ export const emailPreferences = sqliteTable("email_preferences", {
 });
 
 export type EmailPreferences = typeof emailPreferences.$inferSelect;
+
+// ============================================================================
+// INDEXNOW QUEUE (search-engine ping on public content changes)
+// ----------------------------------------------------------------------------
+// Durable D1-backed queue of absolute canonical URLs to notify via IndexNow
+// (https://www.indexnow.org/documentation). Requests only enqueue rows (cheap
+// INSERT ... ON CONFLICT DO NOTHING keyed on the url primary key, so repeat
+// publishes dedupe); the 5-minute cron backstop POSTs them in one batch and
+// deletes what the endpoint accepts. `attempts` counts failed drain tries so
+// poison rows are dropped after INDEXNOW_MAX_ATTEMPTS instead of retried
+// forever. Never holds secrets: rows are public canonical URLs only.
+// ============================================================================
+
+export const indexnowQueue = sqliteTable(
+  "indexnow_queue",
+  {
+    url: text("url").primaryKey(),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (table) => [
+    // Drain reads oldest-first in bounded batches (Workers Free 10 ms CPU).
+    index("indexnow_queue_created_at_idx").on(table.createdAt),
+  ],
+);
+
+export type IndexNowQueueRow = typeof indexnowQueue.$inferSelect;

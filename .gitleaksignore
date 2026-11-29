@@ -1,0 +1,3 @@
+# Test fixtures, not real secrets.
+# Fake IndexNow key in tests/indexnow.test.ts (commit before the inline allow).
+d57cec0ad4384de843deda02108427bcd7be8aa5:tests/indexnow.test.ts:generic-api-key:40
