@@ -160,3 +160,41 @@ A numeric JS budget is not defined yet. Proposal: public pages <= 170 KiB gz tot
 | D1 row reads/writes per day | Cloudflare dashboard D1 metrics after deploy; alert at 50% of daily allowance |
 | JS budget | Script over `.next/build-manifest.json` plus client reference manifests (section 4 method) as a CI check |
 | Image weight | CI check on `public/images` total and per-file size; add Cloudflare Images (or pre-generated variants) before launch |
+
+## 7. Measuring with Lighthouse (lab budgets)
+
+Weekly lab checks run Lighthouse against production and fail on budget
+breaches (`.github/workflows/lighthouse.yml`: cron plus manual dispatch,
+production only — never on every PR, to save CI minutes).
+
+How to run locally (headless Chrome; point at Playwright's Chromium if no
+system Chrome is installed):
+
+```sh
+CHROME_PATH="$(node -e "console.log(require('playwright-core').chromium.executablePath())")" \
+  npm run perf:lighthouse -- --base-url https://decodedhiring.com
+```
+
+The default base is production (`PREWARM_BASE_URL` / `NEXT_PUBLIC_SITE_URL`,
+else `https://decodedhiring.com`). Pages: `/`, `/courses`, `/guides`,
+`/coaching`, `/workshop`, plus the first `/guides/<slug>` from
+`/sitemap.xml` when one exists (`--guide /guides/<slug>` pins one,
+`--no-guide` skips discovery, `--mobile-only` / `--desktop-only` narrow the
+run, `--check` validates config without launching Chrome).
+
+Reports go to `perf-reports/` (gitignored): timestamped
+`lighthouse-<stamp>.json` / `.md` plus `summary.json` / `summary.md` for the
+latest run. CI uploads them as the `lighthouse-summary` artifact (30 days).
+
+How budgets map (`perf-budget.json`, same limits for mobile and desktop):
+
+| Lab budget | Limit | Maps to |
+|---|---|---|
+| Performance score | ≥ 85 (mobile) | Overall lab health gate; no field equivalent |
+| LCP | ≤ 2.5 s | Looser than the §1 field target (≤ 1.5 s p75): lab uses simulated throttling, not real devices |
+| CLS | ≤ 0.1 | Looser than the §1 field target (≤ 0.05): lab layout shifts only |
+| TBT | ≤ 200 ms | Lab proxy for the §1 INP target (≤ 200 ms p75); field INP still needs real-user data |
+| Initial JS (gzip) | ≤ 200 KiB per page | The §4 proposal (public ≤ 170 KiB, learner ≤ 200 KiB), enforced per lab page |
+
+Field Core Web Vitals (LCP/INP/CLS p75), TTFB from EG/SA/AE and D1 volumes
+(§6) still need real-user or regional synthetic measurement.

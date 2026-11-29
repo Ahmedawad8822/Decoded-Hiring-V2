@@ -1,0 +1,17 @@
+{
+  "_comment": "Lab budgets for npm run perf:lighthouse (see Docs/PERFORMANCE-BUDGET.md section 7). Mobile thresholds are enforced; desktop uses the same limits so regressions show up on both form factors. jsBytesMax is gzip transfer size per page (200 KiB).",
+  "mobile": {
+    "performanceScoreMin": 85,
+    "lcpMsMax": 2500,
+    "clsMax": 0.1,
+    "tbtMsMax": 200,
+    "jsBytesMax": 204800
+  },
+  "desktop": {
+    "performanceScoreMin": 85,
+    "lcpMsMax": 2500,
+    "clsMax": 0.1,
+    "tbtMsMax": 200,
+    "jsBytesMax": 204800
+  }
+}

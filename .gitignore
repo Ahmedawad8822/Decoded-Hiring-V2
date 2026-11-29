@@ -51,3 +51,6 @@ runtime-env.sh
 *cpu-profile*.txt
 *cpu-results*
 *.tail.jsonl
+
+# Local Lighthouse reports (weekly CI uploads them as artifacts instead)
+perf-reports/
