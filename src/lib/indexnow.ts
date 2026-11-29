@@ -215,9 +215,13 @@ export function pagePaths(slug: string, oldSlugs: string[] = []): string[] {
   return paths;
 }
 
-/** Landing-page URLs: /go/<slug> (campaigns have no list page). */
-export function landingPagePaths(slug: string): string[] {
-  return [`/go/${slug}`];
+/** Landing-page URLs: /go/<slug> (campaigns have no list page; old slug on rename). */
+export function landingPagePaths(slug: string, oldSlugs: string[] = []): string[] {
+  const paths = [`/go/${slug}`];
+  for (const old of oldSlugs) {
+    if (old && old !== slug) paths.push(`/go/${old}`);
+  }
+  return paths;
 }
 
 /** Course sales URLs: the /courses list plus the detail page (old on rename). */

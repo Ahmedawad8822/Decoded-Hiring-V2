@@ -369,6 +369,7 @@ export const landingPages = sqliteTable(
   (table) => [
     index("landing_pages_status_idx").on(table.status),
     index("landing_pages_trashed_at_idx").on(table.trashedAt),
+    index("landing_pages_starts_at_idx").on(table.startsAt),
     index("landing_pages_ends_at_idx").on(table.endsAt),
     index("landing_pages_target_offer_idx").on(table.targetOfferId),
     index("landing_pages_target_course_idx").on(table.targetCourseId),

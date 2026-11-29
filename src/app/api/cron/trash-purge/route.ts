@@ -1,6 +1,6 @@
 import { TRASH_PURGE_BATCH_LIMIT } from "@/features/publishing/lifecycle";
 import { purgeExpiredTrash } from "@/features/trash/service";
-import { archiveEndedCampaigns } from "@/features/landing-pages/service";
+import { archiveEndedCampaigns, queueStartedCampaigns } from "@/features/landing-pages/service";
 import { revalidatePath } from "next/cache";
 import { isValidDrainToken } from "@/lib/email/drain-token";
 
@@ -33,12 +33,14 @@ export async function POST(request: Request) {
   const purged = await purgeExpiredTrash(now, TRASH_PURGE_BATCH_LIMIT);
   // Campaigns past their end date move to archived (bounded per run).
   const archivedIds = await archiveEndedCampaigns(now, 20);
-  if (archivedIds.length > 0) {
+  // Scheduled campaigns whose starts_at just passed flipped 404 -> live.
+  const startedIds = await queueStartedCampaigns(now, 20);
+  if (archivedIds.length > 0 || startedIds.length > 0) {
     revalidatePath("/sitemap.xml");
     revalidatePath("/admin/content");
   }
   return Response.json(
-    { purged, archivedCampaigns: archivedIds.length },
+    { purged, archivedCampaigns: archivedIds.length, startedCampaigns: startedIds.length },
     { headers: { "Cache-Control": "private, no-store" } }
   );
 }

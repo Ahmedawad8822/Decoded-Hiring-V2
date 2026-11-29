@@ -288,6 +288,13 @@
       "when": 1795951483298,
       "tag": "0040_fuzzy_piledriver",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1795953880771,
+      "tag": "0041_wide_sentinel",
+      "breakpoints": true
     }
   ]
 }

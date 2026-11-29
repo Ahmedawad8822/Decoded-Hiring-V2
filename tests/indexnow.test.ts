@@ -15,7 +15,7 @@ import "./helpers/env"; // MUST be first: fake TEST-ONLY secret before any app m
 process.env.ADMIN_REQUIRE_2FA = "false";
 import { createRequire } from "node:module";
 import { asc, eq } from "drizzle-orm";
-import { getDb, indexnowQueue, users } from "../src/lib/db";
+import { courses, fieldNotes, getDb, guides, indexnowQueue, landingPages, pages, users } from "../src/lib/db";
 import { migrateLocalDb } from "../src/lib/db/migrate";
 import { disposeCloudflareBindings } from "../src/lib/cloudflare/bindings";
 import { getAuth } from "../src/lib/auth";
@@ -65,7 +65,13 @@ type Mods = {
   pages: typeof import("../src/features/pages/actions");
   pageService: typeof import("../src/features/pages/service");
   landing: typeof import("../src/features/landing-pages/actions");
+  landingService: typeof import("../src/features/landing-pages/service");
+  courses: typeof import("../src/features/courses/actions");
+  courseService: typeof import("../src/features/courses/service");
+  fieldNotes: typeof import("../src/features/field-notes/actions");
+  fieldNoteService: typeof import("../src/features/field-notes/service");
   trash: typeof import("../src/features/trash/actions");
+  trashService: typeof import("../src/features/trash/service");
   keyRoute: typeof import("../src/app/api/indexnow-key/[key]/route");
   cronRoute: typeof import("../src/app/api/cron/indexnow-drain/route");
 };
@@ -103,7 +109,13 @@ test.before(async () => {
     pages: await import("../src/features/pages/actions"),
     pageService: await import("../src/features/pages/service"),
     landing: await import("../src/features/landing-pages/actions"),
+    landingService: await import("../src/features/landing-pages/service"),
+    courses: await import("../src/features/courses/actions"),
+    courseService: await import("../src/features/courses/service"),
+    fieldNotes: await import("../src/features/field-notes/actions"),
+    fieldNoteService: await import("../src/features/field-notes/service"),
     trash: await import("../src/features/trash/actions"),
+    trashService: await import("../src/features/trash/service"),
     keyRoute: await import("../src/app/api/indexnow-key/[key]/route"),
     cronRoute: await import("../src/app/api/cron/indexnow-drain/route"),
   };
@@ -235,6 +247,8 @@ test("IN-07: per-type path builders cover list, detail and renames", () => {
   assert.deepEqual(fieldNotePaths("n"), ["/field-notes", "/field-notes/n"]);
   assert.deepEqual(pagePaths("p", ["old"]), ["/p", "/old"]);
   assert.deepEqual(landingPagePaths("c"), ["/go/c"]);
+  assert.deepEqual(landingPagePaths("n", ["o"]), ["/go/n", "/go/o"]);
+  assert.deepEqual(landingPagePaths("n", ["n"]), ["/go/n"], "same slug dedupes");
   assert.deepEqual(coursePaths("s"), ["/courses", "/courses/s"]);
   assert.deepEqual(absolutePublicUrls(["/guides/a"]).length, 1);
 });
@@ -519,4 +533,235 @@ test("IN-19: only live indexable landing pages queue on publish", async () => {
     assert.deepEqual(await queuedUrls(), [`${base}/go/${liveSlug}`]);
   }
   await clearQueue();
+});
+
+// ------------------------------------------------- finding 2 + 3 follow-ups
+
+test("IN-20: renaming a live landing page pings the old and new URLs", async () => {
+  await clearQueue();
+  const target = await m.guideService.createGuide({ title: `IN Rename Target ${uid()}`, slug: `in-rename-target-${uid()}`, author: "Test Author", body: [] });
+  const publishedTarget = await m.guideService.publishGuide(target.id);
+  const base = origin();
+  const oldSlug = `in-camp-rename-${uid()}`;
+  const created = await m.landing.createLandingPageAction({
+    title: `Rename ${oldSlug}`,
+    slug: oldSlug,
+    campaignName: `Rename ${oldSlug}`,
+    targetKind: "guide",
+    targetOfferId: null,
+    targetCourseId: null,
+    targetGuideId: publishedTarget.id,
+    ctaLabel: "Start now",
+    sections: [{ id: "s1", type: "hero", heading: "Hello" }],
+    seoTitle: null,
+    seoDescription: null,
+    noindex: false,
+    startsAt: undefined,
+    endsAt: undefined,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  assert.equal((await m.landing.publishLandingPageAction(created.data.id)).ok, true);
+  await clearQueue();
+
+  const newSlug = `in-camp-renamed-${uid()}`;
+  // The Studio form sends the full payload (including the noindex toggle);
+  // the partial update schema defaults an omitted noindex to true.
+  const renamed = await m.landing.updateLandingPageAction({ id: created.data.id, slug: newSlug, noindex: false });
+  assert.equal(renamed.ok, true);
+  assert.deepEqual(await queuedUrls(), [`${base}/go/${newSlug}`, `${base}/go/${oldSlug}`]);
+  await clearQueue();
+});
+
+test("IN-21: course publish and unpublish enqueue the sales URLs", async () => {
+  await clearQueue();
+  const slug = `in-course-${uid()}`;
+  const created = await m.courseService.createCourse({ title: `IN Course ${slug}`, slug, accessMode: "FREE" });
+  assert.deepEqual(await queuedUrls(), [], "draft creation queues nothing");
+
+  const published = await m.courses.publishCourseAction(created.id);
+  assert.equal(published.ok, true);
+  const base = origin();
+  assert.deepEqual(await queuedUrls(), [`${base}/courses`, `${base}/courses/${slug}`]);
+
+  await clearQueue();
+  const unpublished = await m.courses.unpublishCourseAction(created.id);
+  assert.equal(unpublished.ok, true);
+  assert.deepEqual(await queuedUrls(), [`${base}/courses`, `${base}/courses/${slug}`]);
+  await clearQueue();
+});
+
+test("IN-22: field-note publish and unpublish enqueue list + detail", async () => {
+  await clearQueue();
+  const slug = `in-note-${uid()}`;
+  const created = await m.fieldNoteService.createFieldNote({ title: `IN Note ${slug}`, slug, author: "Test Author", body: [] });
+  assert.deepEqual(await queuedUrls(), [], "draft creation queues nothing");
+
+  const published = await m.fieldNotes.publishFieldNoteAction(created.id);
+  assert.equal(published.ok, true);
+  const base = origin();
+  assert.deepEqual(await queuedUrls(), [`${base}/field-notes`, `${base}/field-notes/${slug}`]);
+
+  await clearQueue();
+  const unpublished = await m.fieldNotes.unpublishFieldNoteAction(created.id);
+  assert.equal(unpublished.ok, true);
+  assert.deepEqual(await queuedUrls(), [`${base}/field-notes`, `${base}/field-notes/${slug}`]);
+  await clearQueue();
+});
+
+test("IN-23: auto-purge enqueues removed guide, field-note and course URLs", async () => {
+  await clearQueue();
+  const db = await getDb();
+  const base = origin();
+  const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+  const now = new Date();
+
+  const guide = await m.guideService.createGuide({ title: `IN Purge Guide ${uid()}`, slug: `in-purge-guide-${uid()}`, author: "Test Author", body: [] });
+  await m.guideService.trashGuide(guide.id);
+  await db.update(guides).set({ trashedAt: old }).where(eq(guides.id, guide.id));
+
+  const note = await m.fieldNoteService.createFieldNote({ title: `IN Purge Note ${uid()}`, slug: `in-purge-note-${uid()}`, author: "Test Author", body: [] });
+  await m.fieldNoteService.trashFieldNote(note.id);
+  await db.update(fieldNotes).set({ trashedAt: old }).where(eq(fieldNotes.id, note.id));
+
+  const courseSlug = `in-purge-course-${uid()}`;
+  const course = await m.courseService.createCourse({ title: `IN Purge Course ${uid()}`, slug: courseSlug, accessMode: "FREE" });
+  await m.courseService.trashCourse(course.id);
+  await db.update(courses).set({ trashedAt: old }).where(eq(courses.id, course.id));
+
+  const purged = await m.trashService.purgeExpiredTrash(now, 10);
+  assert.ok(purged >= 3, "guide, field note and course are purged");
+  const queued = await queuedUrls();
+  assert.ok(queued.includes(`${base}/guides/${guide.slug}`), "purged guide URL queued");
+  assert.ok(queued.includes(`${base}/field-notes/${note.slug}`), "purged field-note URL queued");
+  assert.ok(queued.includes(`${base}/courses/${courseSlug}`), "purged course URL queued");
+  await clearQueue();
+});
+
+test("IN-24: auto-purge enqueues removed page, landing and ended-campaign URLs", async () => {
+  await clearQueue();
+  const db = await getDb();
+  const base = origin();
+  const now = new Date();
+  const old = new Date(now.getTime() - 31 * 24 * 60 * 60 * 1000);
+
+  const pageSlug = `in-purge-page-${uid()}`;
+  const page = await m.pageService.createPage({ title: `Purge ${pageSlug}`, slug: pageSlug, body: [] });
+  await m.pageService.movePageToTrash(page.id);
+  await db.update(pages).set({ trashedAt: old }).where(eq(pages.id, page.id));
+  const { purged: purgedPages } = await m.pageService.purgeExpiredPages(now, 10);
+  assert.ok(purgedPages.includes(page.id), "stale page is purged");
+
+  const target = await m.guideService.createGuide({ title: `IN Purge Target ${uid()}`, slug: `in-purge-target-${uid()}`, author: "Test Author", body: [] });
+  const publishedTarget = await m.guideService.publishGuide(target.id);
+  const campSlug = `in-purge-camp-${uid()}`;
+  const camp = await m.landing.createLandingPageAction({
+    title: `Purge ${campSlug}`,
+    slug: campSlug,
+    campaignName: `Purge ${campSlug}`,
+    targetKind: "guide",
+    targetOfferId: null,
+    targetCourseId: null,
+    targetGuideId: publishedTarget.id,
+    ctaLabel: "Start now",
+    sections: [{ id: "s1", type: "hero", heading: "Hello" }],
+    seoTitle: null,
+    seoDescription: null,
+    noindex: false,
+    startsAt: undefined,
+    endsAt: undefined,
+  });
+  assert.equal(camp.ok, true);
+  if (!camp.ok) return;
+  await m.landingService.moveLandingPageToTrash(camp.data.id);
+  await db
+    .update(landingPages)
+    .set({ trashedAt: old })
+    .where(eq(landingPages.id, camp.data.id));
+  const purgedLanding = await m.landingService.purgeExpiredLandingPages(now, 10);
+  assert.ok(purgedLanding.includes(camp.data.id), "stale landing page is purged");
+
+  const endSlug = `in-purge-end-${uid()}`;
+  const ending = await m.landing.createLandingPageAction({
+    title: `End ${endSlug}`,
+    slug: endSlug,
+    campaignName: `End ${endSlug}`,
+    targetKind: "guide",
+    targetOfferId: null,
+    targetCourseId: null,
+    targetGuideId: publishedTarget.id,
+    ctaLabel: "Start now",
+    sections: [{ id: "s1", type: "hero", heading: "Hello" }],
+    seoTitle: null,
+    seoDescription: null,
+    noindex: false,
+    startsAt: undefined,
+    endsAt: new Date(now.getTime() - 1000),
+  });
+  assert.equal(ending.ok, true);
+  if (!ending.ok) return;
+  assert.equal((await m.landing.publishLandingPageAction(ending.data.id)).ok, true);
+  const archived = await m.landingService.archiveEndedCampaigns(now, 10);
+  assert.ok(archived.includes(ending.data.id), "ended campaign is archived");
+
+  const queued = await queuedUrls();
+  assert.ok(queued.includes(`${base}/${pageSlug}`), "purged page URL queued");
+  assert.ok(queued.includes(`${base}/go/${campSlug}`), "purged landing URL queued");
+  assert.ok(queued.includes(`${base}/go/${endSlug}`), "ended campaign URL queued");
+  await clearQueue();
+});
+
+test("IN-25: scheduled campaigns ping once when they go live", async () => {
+  await clearQueue();
+  const target = await m.guideService.createGuide({ title: `IN GoLive Target ${uid()}`, slug: `in-golive-target-${uid()}`, author: "Test Author", body: [] });
+  const publishedTarget = await m.guideService.publishGuide(target.id);
+  const base = origin();
+
+  const slug = `in-camp-golive-${uid()}`;
+  const created = await m.landing.createLandingPageAction({
+    title: `GoLive ${slug}`,
+    slug,
+    campaignName: `GoLive ${slug}`,
+    targetKind: "guide",
+    targetOfferId: null,
+    targetCourseId: null,
+    targetGuideId: publishedTarget.id,
+    ctaLabel: "Start now",
+    sections: [{ id: "s1", type: "hero", heading: "Hello" }],
+    seoTitle: null,
+    seoDescription: null,
+    noindex: false,
+    startsAt: new Date(Date.now() + 60_000),
+    endsAt: undefined,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  // Publishing a future-start campaign queues nothing (URL still 404s).
+  assert.equal((await m.landing.publishLandingPageAction(created.data.id)).ok, true);
+  assert.deepEqual(await queuedUrls(), [], "future-start publish queues nothing");
+
+  // Five minutes later the start has passed: the cron backstop queues it.
+  const goLiveNow = new Date(Date.now() + 5 * 60_000);
+  const started = await m.landingService.queueStartedCampaigns(goLiveNow, 20);
+  assert.ok(started.includes(created.data.id), "freshly started campaign is queued");
+  assert.deepEqual(await queuedUrls(), [`${base}/go/${slug}`]);
+
+  // One hour later the window has passed: the same live page is not re-pinged.
+  await clearQueue();
+  const later = new Date(goLiveNow.getTime() + 60 * 60_000);
+  const again = await m.landingService.queueStartedCampaigns(later, 20);
+  assert.ok(!again.includes(created.data.id), "live page is not re-queued every run");
+  assert.deepEqual(await queuedUrls(), [], "no repeat ping outside the window");
+  await clearQueue();
+});
+
+test("IN-26: next.config.ts rewrites /<key>.txt to the key route", async () => {
+  const nextConfig = (await import("../next.config")).default as {
+    rewrites: () => Promise<{ beforeFiles: { source: string; destination: string }[] }>;
+  };
+  const rewrites = await nextConfig.rewrites();
+  const entry = rewrites.beforeFiles.find((r) => r.destination === "/api/indexnow-key/:key");
+  assert.ok(entry, "IndexNow key rewrite is wired in next.config.ts");
+  assert.ok(entry.source.includes("[0-9a-fA-F]"), "rewrite source constrains the key to hex");
+  assert.ok(entry.source.endsWith("\\.txt"), "rewrite source only matches .txt files");
 });

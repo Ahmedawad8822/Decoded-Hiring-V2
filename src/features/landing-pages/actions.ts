@@ -78,7 +78,11 @@ export async function updateLandingPageAction(
     });
     revalidateLanding(updated.slug);
     if (before && before.slug !== updated.slug) revalidateLanding(before.slug);
-    await queueLandingIfIndexable(updated);
+    if (isIndexableLanding(updated)) {
+      await queueIndexNowPaths(
+        landingPagePaths(updated.slug, before ? [before.slug] : []),
+      );
+    }
     return { id: updated.id, slug: updated.slug };
   }, "Failed to update landing page");
 }
