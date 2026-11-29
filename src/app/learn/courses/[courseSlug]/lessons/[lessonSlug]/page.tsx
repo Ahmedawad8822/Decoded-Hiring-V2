@@ -13,6 +13,7 @@ import { getEnrollment } from "@/features/enrollments/service";
 import { hasLearnerAccess } from "@/features/enrollments/access";
 import { getEnrollmentProgress, getLessonContinuationHref } from "@/features/progress/service";
 import { getLessonResources } from "@/features/courses/service";
+import { signCourseResourceUrls } from "@/lib/course-resources/signed-url";
 import { ContentBlockRenderer } from "@/components/publishing/ContentBlockRenderer";
 import { buildYouTubeEmbedUrl, extractYouTubeVideoId } from "@/features/courses/youtube";
 import { CompleteButton } from "@/components/learner/complete-button";
@@ -162,6 +163,13 @@ export default async function LessonPlayerPage(props: {
     );
   }
   const resources = activeEnrollment ? await getLessonResources(lesson.id) : [];
+  // Short-lived per-learner download links: each href carries a token bound
+  // to this learner + resource (about 10 minutes). The page stays private
+  // and dynamic via the learn layout, so tokens never persist in a cache.
+  const signedResourceHrefs =
+    activeEnrollment && session?.user
+      ? await signCourseResourceUrls(resources, session.user.id)
+      : new Map<string, string>();
   const blocks = parseLessonBody(lesson);
   const embedUrl = lesson.videoUrl ? buildYouTubeEmbedUrl(lesson.videoUrl) : null;
   // Learner polish: enrolled learners get the resume/auto-complete player;
@@ -294,7 +302,7 @@ export default async function LessonPlayerPage(props: {
             <p className="a-micro learner-mb-10">THIS LESSON&apos;S RESOURCES</p>
             <div className="resource-list">
               {resources.map((r) => (
-                <a key={r.id} className="resource-row" href={`/api/course-resources/${r.id}`} download>
+                <a key={r.id} className="resource-row" href={signedResourceHrefs.get(r.id)} download>
                   <span className="rr-ico" aria-hidden="true">▼</span>
                   <span className="rr-main">
                     <b>{r.title}</b>
