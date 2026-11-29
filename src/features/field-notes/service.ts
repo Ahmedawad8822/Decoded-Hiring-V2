@@ -48,7 +48,7 @@ export async function getPublishedFieldNotes(): Promise<FieldNote[]> {
 
 export async function getPublicFieldNoteBySlug(
   slug: string,
-  options?: { preview?: boolean; session?: { user?: { id?: string; role?: string | null } } | null }
+  options?: { preview?: boolean; session?: { user?: { id?: string; role?: string | null; twoFactorEnabled?: boolean | null } } | null }
 ): Promise<FieldNote | null> {
   const db = await getDb();
   const note = await db.select().from(fieldNotes).where(eq(fieldNotes.slug, slug)).get();

@@ -4,6 +4,7 @@ import { Input, PageHeader, Button } from "../_ui";
 import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
+import { disableTwoFactorAction } from "@/features/admin-security/actions";
 
 type Step = "idle" | "password" | "enroll" | "codes" | "regenerate" | "disable";
 
@@ -105,14 +106,11 @@ export function SecurityClient({
   const disable = (e: React.FormEvent) => {
     e.preventDefault();
     return run(async () => {
-      const check = await authClient.twoFactor.verifyTotp({ code: code.trim() });
-      if (check.error) {
-        setError(check.error.message || "That code did not match.");
-        return;
-      }
-      const res = await authClient.twoFactor.disable({ password });
-      if (res.error) {
-        setError(res.error.message || "Could not disable two-factor authentication.");
+      // Password plus a current authenticator code or backup code, verified
+      // and audited server-side (direct plugin calls are refused for admins).
+      const res = await disableTwoFactorAction({ password, code: code.trim() });
+      if (!res.ok) {
+        setError(res.error || "Could not disable two-factor authentication.");
         return;
       }
       reset("idle");
@@ -247,11 +245,11 @@ export function SecurityClient({
         {step === "disable" && (
           <form className="s-stack s-gap-14px" onSubmit={disable} >
             <p className="s-margin-0 s-text-sm" >
-              Enter your password and a current authenticator code.
+              Enter your password and a current authenticator code or backup code.
               {required && " Two-factor is required, so you will need to enroll again to keep using the Studio."}
             </p>
             {field("twofa-password", "Password", password, setPassword, "password", { autoComplete: "current-password", required: true })}
-            {field("twofa-disable-code", "6-digit code", code, setCode, "text", { inputMode: "numeric", autoComplete: "one-time-code", required: true })}
+            {field("twofa-disable-code", "Code or backup code", code, setCode, "text", { inputMode: "numeric", autoComplete: "one-time-code", required: true })}
             <div className="s-row s-gap-12px" >
               <Button className="btn primary" type="submit" disabled={busy}>Disable two-factor</Button>
               <Button className="btn secondary" type="button" onClick={() => reset("idle")}>Cancel</Button>

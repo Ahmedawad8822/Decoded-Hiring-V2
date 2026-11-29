@@ -325,6 +325,7 @@ function enrollment(status: "active" | "completed" | "cancelled"): Enrollment {
 test("RES-DL: admin + draft lesson resource -> allowed", () => {
   const verdict = resolveLessonResourceAccess({
     role: "admin",
+    twoFactorEnabled: true,
     lessonStatus: "draft",
     enrollment: null,
   });
@@ -333,8 +334,35 @@ test("RES-DL: admin + draft lesson resource -> allowed", () => {
 
 test("RES-DL: admin + published lesson resource -> allowed", () => {
   assert.deepEqual(
-    resolveLessonResourceAccess({ role: "admin", lessonStatus: "published", enrollment: null }),
+    resolveLessonResourceAccess({
+      role: "admin",
+      twoFactorEnabled: true,
+      lessonStatus: "published",
+      enrollment: null,
+    }),
     { status: "allowed" }
+  );
+});
+
+test("RES-DL: admin without 2FA -> forbidden (same rule as requireAdmin)", () => {
+  assert.deepEqual(
+    resolveLessonResourceAccess({
+      role: "admin",
+      twoFactorEnabled: false,
+      lessonStatus: "published",
+      enrollment: null,
+    }),
+    { status: "forbidden" }
+  );
+  // Drafts keep existence hiding (404); the route answers 403 before the
+  // verdict is reached.
+  assert.deepEqual(
+    resolveLessonResourceAccess({
+      role: "admin",
+      lessonStatus: "draft",
+      enrollment: null,
+    }),
+    { status: "not-found" }
   );
 });
 
@@ -379,7 +407,12 @@ test("RES-DL: learner + missing lesson row -> not-found (404), no existence leak
   // Admin can still retrieve a resource for review even when the lesson row
   // is missing (integrity edge) — the rule is role-first, status second.
   assert.deepEqual(
-    resolveLessonResourceAccess({ role: "admin", lessonStatus: null, enrollment: null }),
+    resolveLessonResourceAccess({
+      role: "admin",
+      twoFactorEnabled: true,
+      lessonStatus: null,
+      enrollment: null,
+    }),
     { status: "allowed" }
   );
 });

@@ -1,5 +1,5 @@
 import { getDb, courseSections, courses, lessonProgress, lessonResources, lessons } from "@/lib/db";
-import { getServerSession, requireAdmin } from "@/lib/auth";
+import { getServerSession, isAdminWithTwoFactor } from "@/lib/auth";
 import { getCourseResourceObject } from "@/lib/course-resources/service";
 import { resolveLessonResourceAccess } from "@/lib/course-resources/access";
 import { verifyCourseResourceToken } from "@/lib/course-resources/signed-url";
@@ -8,7 +8,6 @@ import { getEnrollment } from "@/features/enrollments/service";
 import { hasLearnerAccess } from "@/features/enrollments/access";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { httpStatusFor, publicErrorMessage } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
 
@@ -75,18 +74,20 @@ export async function GET(
     );
 
   const role = (session.user as { role?: string }).role;
-  // Admin previews skip the token only after the full admin gate (role +
-  // 2FA). Everyone else must present a fresh per-learner token.
-  if (role === "admin") {
-    try {
-      await requireAdmin();
-    } catch (error: unknown) {
-      return NextResponse.json(
-        { error: publicErrorMessage(error, "Forbidden: Admin access required") },
-        { status: httpStatusFor(error) }
-      );
-    }
-  } else {
+  const twoFactorEnabled =
+    (session.user as { twoFactorEnabled?: boolean | null }).twoFactorEnabled === true;
+  // Same 2FA rule as requireAdmin: an admin without 2FA gets the admin-pages
+  // treatment as a 403 here, never draft bytes.
+  if (role === "admin" && !isAdminWithTwoFactor(session)) {
+    return NextResponse.json(
+      { error: "Forbidden: Two-factor authentication is required" },
+      { status: 403 }
+    );
+  }
+  const isAdmin = isAdminWithTwoFactor(session);
+  // Admins (with 2FA) skip the token; everyone else must present a fresh
+  // per-learner token.
+  if (!isAdmin) {
     const token = new URL(request.url).searchParams.get("t");
     const verdict = await verifyCourseResourceToken(resourceId, session.user.id, token);
     if (!verdict.ok) {
@@ -99,8 +100,7 @@ export async function GET(
   }
   // The enrollment lookup ONLY happens for non-admins — admins retrieve
   // draft-lesson resources for authoring/review without an enrollment.
-  const enrollment =
-    role === "admin" ? null : await getEnrollment(session.user.id, resource.courseId);
+  const enrollment = isAdmin ? null : await getEnrollment(session.user.id, resource.courseId);
 
   // DRIP (Batch J): enrolled learners get a locked verdict (not a 404) while
   // the lesson is unreleased; admins bypass. Section carries the section rule.
@@ -110,7 +110,7 @@ export async function GET(
   // lessons are incomplete; previews bypass. One ordered curriculum read only
   // when the course has `sequential` on.
   let sequentialLocked = false;
-  if (lesson && role !== "admin" && hasLearnerAccess(enrollment)) {
+  if (lesson && !isAdmin && hasLearnerAccess(enrollment)) {
     const section = await db
       .select()
       .from(courseSections)
@@ -144,6 +144,7 @@ export async function GET(
 
   const verdict = resolveLessonResourceAccess({
     role,
+    twoFactorEnabled,
     lessonStatus: lesson?.status ?? null,
     enrollment,
     dripLocked,

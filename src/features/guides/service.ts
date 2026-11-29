@@ -35,7 +35,7 @@ export async function getPublishedGuides(): Promise<Guide[]> {
 
 export async function getPublicGuideBySlug(
   slug: string,
-  options?: { preview?: boolean; session?: { user?: { id?: string; role?: string | null } } | null }
+  options?: { preview?: boolean; session?: { user?: { id?: string; role?: string | null; twoFactorEnabled?: boolean | null } } | null }
 ): Promise<Guide | null> {
   const db = await getDb();
   const guide = await db.select().from(guides).where(eq(guides.slug, slug)).get();

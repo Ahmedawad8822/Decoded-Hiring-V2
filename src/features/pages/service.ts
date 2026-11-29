@@ -104,7 +104,7 @@ export async function getSitemapPages(): Promise<Page[]> {
 
 export async function getPublicPageBySlug(
   slug: string,
-  options?: { preview?: boolean; session?: { user?: { id?: string; role?: string | null } } | null }
+  options?: { preview?: boolean; session?: { user?: { id?: string; role?: string | null; twoFactorEnabled?: boolean | null } } | null }
 ): Promise<Page | null> {
   const db = await getDb();
   const page = await db.select().from(pages).where(eq(pages.slug, slug)).get();
