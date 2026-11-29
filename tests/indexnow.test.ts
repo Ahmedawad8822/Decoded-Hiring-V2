@@ -368,7 +368,7 @@ test("IN-13: cron route 404s without the token, drains with it", async () => {
 test("IN-14: publish enqueues list + detail, unpublish re-enqueues the removal", async () => {
   await clearQueue();
   const slug = `in-guide-${uid()}`;
-  const created = await m.guideService.createGuide({ title: `IN Guide ${slug}`, slug, body: [] });
+  const created = await m.guideService.createGuide({ title: `IN Guide ${slug}`, slug, author: "Test Author", body: [] });
   assert.deepEqual(await queuedUrls(), [], "draft creation queues nothing");
 
   const published = await m.guides.publishGuideAction(created.id);
@@ -386,7 +386,7 @@ test("IN-14: publish enqueues list + detail, unpublish re-enqueues the removal",
 test("IN-15: draft updates queue nothing; published updates queue", async () => {
   await clearQueue();
   const slug = `in-update-${uid()}`;
-  const created = await m.guideService.createGuide({ title: `IN Update ${slug}`, slug, body: [] });
+  const created = await m.guideService.createGuide({ title: `IN Update ${slug}`, slug, author: "Test Author", body: [] });
   const draftEdit = await m.guides.updateGuideAction({ id: created.id, title: `IN Update ${slug} v2` });
   assert.equal(draftEdit.ok, true);
   assert.deepEqual(await queuedUrls(), [], "draft edits queue nothing");
@@ -404,7 +404,7 @@ test("IN-15: draft updates queue nothing; published updates queue", async () => 
 test("IN-16: signed-out and learner publishers fail and queue nothing", async () => {
   await clearQueue();
   const slug = `in-auth-${uid()}`;
-  const created = await m.guideService.createGuide({ title: `IN Auth ${slug}`, slug, body: [] });
+  const created = await m.guideService.createGuide({ title: `IN Auth ${slug}`, slug, author: "Test Author", body: [] });
 
   cookieHeader = "";
   const signedOut = await m.guides.publishGuideAction(created.id);
@@ -448,7 +448,7 @@ test("IN-18: trash and permanent delete queue the removed URLs", async () => {
   await clearQueue();
   const slug = `in-trash-${uid()}`;
   const title = `IN Trash ${slug}`;
-  const created = await m.guideService.createGuide({ title, slug, body: [] });
+  const created = await m.guideService.createGuide({ title, slug, author: "Test Author", body: [] });
   assert.equal((await m.guides.publishGuideAction(created.id)).ok, true);
   assert.equal((await m.guides.unpublishGuideAction(created.id)).ok, true);
   await clearQueue();
@@ -467,7 +467,7 @@ test("IN-18: trash and permanent delete queue the removed URLs", async () => {
 
 test("IN-19: only live indexable landing pages queue on publish", async () => {
   await clearQueue();
-  const target = await m.guideService.createGuide({ title: `IN Target ${uid()}`, slug: `in-target-${uid()}`, body: [] });
+  const target = await m.guideService.createGuide({ title: `IN Target ${uid()}`, slug: `in-target-${uid()}`, author: "Test Author", body: [] });
   const publishedTarget = await m.guideService.publishGuide(target.id);
   const base = origin();
 
