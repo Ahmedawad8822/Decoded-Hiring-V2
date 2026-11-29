@@ -3,6 +3,7 @@
 import { publicErrorMessage } from "@/lib/errors";
 import { requireAdmin } from "@/lib/auth";
 import { recordAdminAudit } from "@/features/audit/service";
+import { guidePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import { revalidatePath } from "next/cache";
 import * as guideService from "./service";
 import { createGuideSchema, updateGuideSchema, CreateGuideInput, UpdateGuideInput } from "./types";
@@ -74,6 +75,10 @@ export async function updateGuideAction(
       revalidatePath(`/guides/${before.slug}`);
     }
     revalidatePath("/admin/content");
+    // Only published edits change what crawlers see; drafts stay unqueued.
+    if (updated.status === "published") {
+      await queueIndexNowPaths(guidePaths(updated.slug, before ? [before.slug] : []));
+    }
 
     return {
       ok: true,
@@ -98,6 +103,7 @@ export async function publishGuideAction(id: string): Promise<ActionState<{ slug
     revalidatePath("/sitemap.xml");
     revalidatePath(`/guides/${published.slug}`);
     revalidatePath("/admin/content");
+    await queueIndexNowPaths(guidePaths(published.slug));
 
     return {
       ok: true,
@@ -122,6 +128,8 @@ export async function unpublishGuideAction(id: string): Promise<ActionState<{ sl
     revalidatePath("/sitemap.xml");
     revalidatePath(`/guides/${draft.slug}`);
     revalidatePath("/admin/content");
+    // The URL just left the public index — ping it so crawlers drop it.
+    await queueIndexNowPaths(guidePaths(draft.slug));
 
     return {
       ok: true,
@@ -146,6 +154,7 @@ export async function archiveGuideAction(id: string): Promise<ActionState<{ slug
     revalidatePath("/sitemap.xml");
     revalidatePath(`/guides/${archived.slug}`);
     revalidatePath("/admin/content");
+    await queueIndexNowPaths(guidePaths(archived.slug));
 
     return {
       ok: true,

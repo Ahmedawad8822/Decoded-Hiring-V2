@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth";
 import { recordAdminAudit } from "@/features/audit/service";
+import { pagePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import { toActionResult, type ActionResult } from "@/lib/action-result";
 import * as pageService from "./service";
 import {
@@ -32,6 +33,16 @@ function revalidatePages(slug: string, previousSlug?: string) {
     revalidatePath(`/${previousSlug}`);
   }
   revalidatePath("/admin/content");
+}
+
+// Only published, indexable, non-trashed pages are crawlable: drafts, noindex
+// rows and archived rows stay out of the IndexNow queue.
+function isIndexablePage(page: {
+  status: string;
+  noindex: boolean | null;
+  trashedAt: unknown;
+}): boolean {
+  return page.status === "published" && page.noindex === false && page.trashedAt === null;
 }
 
 export async function createPageAction(
@@ -64,6 +75,10 @@ export async function updatePageAction(
       createdBy: session.user.id,
     });
     revalidatePages(updated.slug, before?.slug);
+    if (isIndexablePage(updated)) {
+      const oldSlugs = before && isIndexablePage(before) ? [before.slug] : [];
+      await queueIndexNowPaths(pagePaths(updated.slug, oldSlugs));
+    }
     await recordAdminAudit({
       actorId: session.user.id,
       action: "page.update",
@@ -80,6 +95,9 @@ export async function publishPageAction(id: string): Promise<ActionResult<{ slug
     const session = await requireAdmin();
     const published = await pageService.publishPage(id, { createdBy: session.user.id });
     revalidatePages(published.slug);
+    if (isIndexablePage(published)) {
+      await queueIndexNowPaths(pagePaths(published.slug));
+    }
     await recordAdminAudit({
       actorId: session.user.id,
       action: "page.publish",
@@ -96,6 +114,8 @@ export async function unpublishPageAction(id: string): Promise<ActionResult<{ sl
     const session = await requireAdmin();
     const draft = await pageService.unpublishPage(id, { createdBy: session.user.id });
     revalidatePages(draft.slug);
+    // The URL just left the public index — ping it so crawlers drop it.
+    await queueIndexNowPaths(pagePaths(draft.slug));
     await recordAdminAudit({
       actorId: session.user.id,
       action: "page.unpublish",
@@ -112,6 +132,7 @@ export async function archivePageAction(id: string): Promise<ActionResult<{ slug
     const session = await requireAdmin();
     const archived = await pageService.archivePage(id, { createdBy: session.user.id });
     revalidatePages(archived.slug);
+    await queueIndexNowPaths(pagePaths(archived.slug));
     await recordAdminAudit({
       actorId: session.user.id,
       action: "page.archive",
@@ -144,6 +165,7 @@ export async function trashPageAction(id: string): Promise<ActionResult<{ slug: 
     const session = await requireAdmin();
     const trashed = await pageService.movePageToTrash(id);
     revalidatePages(trashed.slug);
+    await queueIndexNowPaths(pagePaths(trashed.slug));
     await recordAdminAudit({
       actorId: session.user.id,
       action: "page.trash",
@@ -186,6 +208,7 @@ export async function deletePagePermanentlyAction(
       parsed.confirmTitle
     );
     revalidatePages(snapshot.slug);
+    await queueIndexNowPaths(pagePaths(snapshot.slug));
     await recordAdminAudit({
       actorId: session.user.id,
       action: "page.delete_permanent",
