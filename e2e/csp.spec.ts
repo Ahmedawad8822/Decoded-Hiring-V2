@@ -23,7 +23,7 @@ for (const route of routes) {
       const text = msg.text();
       // Report-only warnings ("[Report Only] ...") are expected noise from
       // the stricter twin; only enforced violations fail the spec.
-      if (/report only/i.test(text)) return;
+      if (/report[ -]only/i.test(text)) return;
       if (/content security policy|violates the following/i.test(text)) {
         consoleCsp.push(text);
       }
@@ -71,7 +71,7 @@ for (const route of routes) {
     expect(reportOnly).toContain("base-uri 'self'");
     expect(reportOnly).toContain("frame-ancestors 'none'");
     expect(reportOnly).toContain("form-action 'self'");
-    expect(reportOnly).toContain("upgrade-insecure-requests");
+    expect(reportOnly).not.toContain("upgrade-insecure-requests"); // ignored in report-only
     expect(reportOnly).toContain("report-uri /api/csp-report");
     const endpoints = response!.headers()["reporting-endpoints"];
     expect(endpoints, "Reporting-Endpoints header").toBeTruthy();

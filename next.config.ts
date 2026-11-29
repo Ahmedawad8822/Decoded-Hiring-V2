@@ -61,7 +61,6 @@ const reportOnlyCsp = [
   "form-action 'self'",
   "frame-ancestors 'none'",
   "worker-src 'self' blob:",
-  "upgrade-insecure-requests",
   "report-uri /api/csp-report",
   "report-to csp",
 ].join("; ");
