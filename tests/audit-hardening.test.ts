@@ -194,10 +194,10 @@ test("booking approve writes exactly one chained row; a lost race writes none", 
     meetingMethod: "TO_BE_CONFIRMED",
     attendeeLimit: 1,
   });
-  // Next full hour at least two days out (canonical 60-minute slot grid).
+  // 10:00 UTC two days out: both test slots (10:00 and 11:00) stay inside
+  // one day's availability window whatever time the suite runs.
   const startAt = new Date(Date.now() + 48 * 3600 * 1000);
-  startAt.setUTCMinutes(0, 0, 0);
-  startAt.setTime(startAt.getTime() + 3600 * 1000);
+  startAt.setUTCHours(10, 0, 0, 0);
   await createAvailabilityWindow({
     bookingTypeId: bt.id,
     weekday: startAt.getUTCDay(),
