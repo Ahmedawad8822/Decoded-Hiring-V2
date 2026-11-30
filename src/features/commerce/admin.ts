@@ -267,6 +267,7 @@ export async function getCommerceAdminDashboardWithGuard(
     courseTotal,
     providerStatuses,
     observability,
+    csp,
   ] = await Promise.all([
     countRows(undefined, offers),
     countRows(eq(offers.active, true), offers),
@@ -288,6 +289,11 @@ export async function getCommerceAdminDashboardWithGuard(
     countRows(undefined, courses),
     readProviderStatuses(),
     getBusinessEventSummary({ windowDays: 30, now }),
+    (await import("@/features/csp/service")).getCspTopViolations({
+      windowDays: 7,
+      limit: 10,
+      now,
+    }),
   ]);
 
   const pages = {
@@ -488,6 +494,7 @@ export async function getCommerceAdminDashboardWithGuard(
       .map((row) => row.bookingTypeId)
       .filter((id): id is string => Boolean(id)),
     observability,
+    csp,
   };
 }
 

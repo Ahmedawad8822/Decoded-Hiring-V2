@@ -13,6 +13,7 @@ export const BUSINESS_EVENT_NAMES = [
   "checkout_started",
   "payment_confirmed",
   "payment_failed",
+  "csp_violation",
 ] as const;
 
 // One shared anonymous front-funnel budget prevents analytics abuse from

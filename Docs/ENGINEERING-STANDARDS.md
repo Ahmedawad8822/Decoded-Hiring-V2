@@ -102,6 +102,8 @@ Set as a **static** header in `next.config.ts` (no per-request nonce, so public 
 | `frame-src` | `https://www.youtube-nocookie.com` | Lesson videos only, via `courses/youtube.ts` |
 | `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'self'`, `worker-src 'self' blob:` | | Production adds `upgrade-insecure-requests` |
 
+A second header `Content-Security-Policy-Report-Only` carries a stricter policy (same directives but `script-src 'self' https://www.youtube.com` with **no** `'unsafe-inline'`, `frame-ancestors 'none'`, plus `report-uri /api/csp-report` and `report-to csp`) so violations are observed without breaking the site. The `Reporting-Endpoints: csp="/api/csp-report"` header names the modern endpoint. Reports land in `POST /api/csp-report` (`src/app/api/csp-report/route.ts`, `src/features/csp/`): only the blocked-uri origin, effective directive, document path and line/column are kept (aggregated per directive/origin/hour as `csp_violation` business events, per-IP + global fixed-window budgets); full URLs with query strings are never stored or logged. Studio surfaces the top violations on the commerce Providers & system tab.
+
 Must: no new third-party script, font, frame or image origin without updating this table, the CSP and `csp.spec.ts` together. No render-blocking third-party scripts (performance budget). JSON-LD `<script type="application/ld+json">` is data and is allowed.
 
 ## 10. Branches, PRs and docs

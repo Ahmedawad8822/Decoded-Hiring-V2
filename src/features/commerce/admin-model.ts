@@ -1,4 +1,5 @@
 import type { BusinessEventSummary } from "@/features/analytics/types";
+import type { CspViolationSummary } from "@/features/csp/types";
 
 export type CommerceAdminPageKey =
   | "offers"
@@ -190,6 +191,7 @@ export type CommerceAdminDashboard = {
   courses: BoundedAdminList<CommerceAdminCourse>;
   linkedOfferBookingTypeIds: string[];
   observability: BusinessEventSummary;
+  csp: CspViolationSummary;
 };
 
 export type CommerceAdminBookingAudit = {
