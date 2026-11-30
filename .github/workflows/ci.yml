@@ -13,6 +13,46 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # Full history so the PR base commit is available for the diff.
+          fetch-depth: 0
+
+      # Deliberately no third-party path-filter action: classify with git
+      # only. Fail-safe: a PR skips the expensive jobs only when EVERY
+      # changed file is on the docs allowlist below; any other path (new
+      # config files included) runs everything. Pushes to main always run
+      # every job.
+      - name: Detect code changes
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "Not a pull request: running every job."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BASE_SHA"...HEAD)"
+          echo "$changed"
+          docs_only='^(Docs/.*|[^/]*\.md|\.github/dependabot\.yml|\.github/workflows/(audit|lighthouse|codeql)\.yml|\.gitleaksignore)$'
+          if [ -n "$changed" ] && ! echo "$changed" | grep -Evq "$docs_only"; then
+            echo "Docs-only change: skipping the expensive jobs."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Code changed: running every job."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
     name: Lint, typecheck, test, build
     runs-on: ubuntu-latest
@@ -31,6 +71,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - name: Restore Next.js build cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .next/cache
+          # New key when dependencies or the Next config change; the prefix
+          # lets a PR reuse the closest cache from any branch.
+          key: ${{ runner.os }}-nextjs-${{ hashFiles('package-lock.json', 'next.config.ts', 'tsconfig.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-
 
       - name: Install
         run: npm ci
@@ -53,7 +103,9 @@ jobs:
 
   e2e:
     name: Playwright E2E
-    needs: verify
+    needs: [changes, verify]
+    # Skipped on docs-only PRs; ci-gate stays green for them (see below).
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -78,6 +130,17 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      # Browsers are ~300 MiB; reuse them while the lockfile (which pins
+      # @playwright/test) is unchanged. `install --with-deps` below stays as
+      # the fallback and still installs the OS packages on a cache miss.
+      - name: Restore Playwright browsers
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
 
       - name: Install
         run: npm ci
@@ -104,7 +167,9 @@ jobs:
 
   worker-size:
     name: Worker size budget
-    needs: verify
+    needs: [changes, verify]
+    # Skipped on docs-only PRs; ci-gate stays green for them (see below).
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -123,6 +188,15 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Restore Next.js build cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .next/cache
+          # Shared with `verify`: `cf:build` runs a Next build internally.
+          key: ${{ runner.os }}-nextjs-${{ hashFiles('package-lock.json', 'next.config.ts', 'tsconfig.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-
+
       - name: Install
         run: npm ci
 
@@ -134,3 +208,45 @@ jobs:
 
       - name: Check Worker uncompressed size
         run: npm run cf:size
+
+  ci-gate:
+    name: CI gate (required)
+    # Always runs, even when e2e/worker-size are skipped, so skipped jobs
+    # still report success. Branch protection must require this job (not the
+    # individual ones): docs-only PRs stay green, code PRs still wait for
+    # the expensive jobs because the gate fails unless they succeeded.
+    if: always()
+    needs: [changes, verify, e2e, worker-size]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require green verify, and e2e/worker-size on code changes
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+          SIZE_RESULT: ${{ needs.worker-size.result }}
+        run: |
+          fail=0
+          if [ "$CHANGES_RESULT" != "success" ] || { [ "$CODE" != "true" ] && [ "$CODE" != "false" ]; }; then
+            echo "::error::changes job did not classify the PR (result: $CHANGES_RESULT, code: $CODE)."
+            fail=1
+          fi
+          if [ "$VERIFY_RESULT" != "success" ]; then
+            echo "::error::verify is required but was $VERIFY_RESULT."
+            fail=1
+          fi
+          if [ "$CODE" = "true" ]; then
+            if [ "$E2E_RESULT" != "success" ]; then
+              echo "::error::code changed, so e2e is required but was $E2E_RESULT."
+              fail=1
+            fi
+            if [ "$SIZE_RESULT" != "success" ]; then
+              echo "::error::code changed, so worker-size is required but was $SIZE_RESULT."
+              fail=1
+            fi
+          else
+            echo "Docs-only change: e2e ($E2E_RESULT) and worker-size ($SIZE_RESULT) skipped by design."
+          fi
+          exit $fail
