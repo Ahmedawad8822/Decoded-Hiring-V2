@@ -60,7 +60,7 @@
     "drizzle-kit": "^0.31.11",
     "eslint": "9.39.5",
     "eslint-config-next": "16.4.6",
-    "lighthouse": "12.8.1",
+    "lighthouse": "13.6.0",
     "playwright": "^1.65.1",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
