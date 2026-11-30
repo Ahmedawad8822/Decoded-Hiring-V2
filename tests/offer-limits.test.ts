@@ -539,7 +539,7 @@ test("LIMITS: closed offer refuses holds, bookings and checkout", async () => {
   const result = await submitPublicBooking(undefined, form);
   assert.ok(result && !result.ok);
   assert.equal(result.code, "UNAVAILABLE");
-  assert.match(result.message, /closed/);
+  assert.match(result.error, /closed/);
 });
 
 test("LIMITS: sold-out offer disables the live scheduler", async () => {

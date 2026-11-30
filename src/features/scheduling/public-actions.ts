@@ -18,6 +18,7 @@ import {
   recoverBookingByRequestKey,
 } from "@/features/scheduling/bookings";
 import { getRequestClientIpHash } from "@/features/public-intake/rate-limit";
+import { publicErrorMessage } from "@/lib/errors";
 import {
   consumePublicBookingAdmission,
   resolvePublicBookableSlot,
@@ -51,28 +52,39 @@ const publicBookingSchema = z.object({
   website: z.string().max(0),
 });
 
-export type PublicBookingActionState =
-  | undefined
-  | {
-      ok: true;
-      bookingId: string;
-      startAt: string;
-      endAt: string;
-      timezone: string;
-      message: string;
-    }
+export type PublicBookingFailureCode =
+  | "VALIDATION"
+  | "UNAVAILABLE"
+  | "SLOT_UNAVAILABLE"
+  | "RATE_LIMITED"
+  | "CONFLICT"
+  | "UNEXPECTED";
+
+export type PublicBookingSuccessData = {
+  bookingId: string;
+  startAt: string;
+  endAt: string;
+  timezone: string;
+  message: string;
+};
+
+/**
+ * Public booking result. The envelope follows ActionResult
+ * (`{ ok: true, data } | { ok: false, error }`); the failure branch also
+ * carries the machine `code` the scheduler UI and tests branch on plus
+ * per-field `fieldErrors` from server validation.
+ */
+export type PublicBookingResult =
+  | { ok: true; data: PublicBookingSuccessData }
   | {
       ok: false;
-      code:
-        | "VALIDATION"
-        | "UNAVAILABLE"
-        | "SLOT_UNAVAILABLE"
-        | "RATE_LIMITED"
-        | "CONFLICT"
-        | "UNEXPECTED";
-      message: string;
+      error: string;
+      code: PublicBookingFailureCode;
       fieldErrors?: Record<string, string[] | undefined>;
     };
+
+/** Backwards-compatible alias for the scheduler `useActionState` state. */
+export type PublicBookingActionState = PublicBookingResult | undefined;
 
 function formBoolean(value: FormDataEntryValue | null): boolean {
   return value === "true" || value === "on";
@@ -90,23 +102,25 @@ function safeSuccess(booking: {
   endAt: Date;
   timezone: string;
   status: string;
-}): PublicBookingActionState {
+}): PublicBookingResult {
   if (booking.status !== "CONFIRMED") {
     return {
       ok: false,
       code: "CONFLICT",
-      message:
+      error:
         "This booking request exists but is not confirmed yet. Please use the enquiry form so Ahmed can help resolve it.",
     };
   }
   return {
     ok: true,
-    bookingId: booking.id,
-    startAt: booking.startAt.toISOString(),
-    endAt: booking.endAt.toISOString(),
-    timezone: booking.timezone,
-    message:
-      "Your time is reserved. Meeting details will be coordinated separately while external calendar and email providers remain dormant.",
+    data: {
+      bookingId: booking.id,
+      startAt: booking.startAt.toISOString(),
+      endAt: booking.endAt.toISOString(),
+      timezone: booking.timezone,
+      message:
+        "Your time is reserved. Meeting details will be coordinated separately while external calendar and email providers remain dormant.",
+    },
   };
 }
 
@@ -136,12 +150,12 @@ async function recoverExistingPublicBooking(
     acquisitionKey: string;
     startAt: string;
   },
-): Promise<PublicBookingActionState> {
+): Promise<PublicBookingResult> {
   if (!existingMatchesInput(booking, input)) {
     return {
       ok: false,
       code: "CONFLICT",
-      message:
+      error:
         "This booking request identity is already bound to a different attempt.",
     };
   }
@@ -158,7 +172,7 @@ async function recoverExistingPublicBooking(
       return {
         ok: false,
         code: "CONFLICT",
-        message:
+        error:
           "This booking request exists but could not be safely auto-confirmed. Please use the enquiry form so Ahmed can help resolve it.",
       };
     }
@@ -204,7 +218,7 @@ function existingMatchesInput(
 export async function submitPublicBooking(
   _previous: PublicBookingActionState,
   formData: FormData,
-): Promise<PublicBookingActionState> {
+): Promise<PublicBookingResult> {
   const parsed = publicBookingSchema.safeParse({
     offerSlug: formData.get("offerSlug"),
     offerKind: formData.get("offerKind"),
@@ -224,7 +238,7 @@ export async function submitPublicBooking(
     return {
       ok: false,
       code: "VALIDATION",
-      message: "Some booking details need attention.",
+      error: "Some booking details need attention.",
       fieldErrors: parsed.error.flatten().fieldErrors,
     };
   }
@@ -232,7 +246,7 @@ export async function submitPublicBooking(
     return {
       ok: false,
       code: "VALIDATION",
-      message: "Please acknowledge the privacy note before booking.",
+      error: "Please acknowledge the privacy note before booking.",
       fieldErrors: {
         privacyAcknowledged: ["Privacy acknowledgement is required."],
       },
@@ -260,7 +274,7 @@ export async function submitPublicBooking(
       return {
         ok: false,
         code: "UNAVAILABLE",
-        message:
+        error:
           "Booking for this offer has closed. Please use the enquiry form instead.",
       };
     }
@@ -268,7 +282,7 @@ export async function submitPublicBooking(
       return {
         ok: false,
         code: "UNAVAILABLE",
-        message:
+        error:
           "This offer has sold out. Please use the enquiry form instead.",
       };
     }
@@ -288,7 +302,7 @@ export async function submitPublicBooking(
     return {
       ok: false,
       code: "SLOT_UNAVAILABLE",
-      message:
+      error:
         "That time is no longer available. Refresh the page and choose another slot.",
     };
   }
@@ -306,7 +320,7 @@ export async function submitPublicBooking(
     return {
       ok: false,
       code: "RATE_LIMITED",
-      message:
+      error:
         "This scheduling route has received too many booking attempts in a short window. Please try again later or use the enquiry form.",
     };
   }
@@ -323,7 +337,7 @@ export async function submitPublicBooking(
     return {
       ok: false,
       code: "SLOT_UNAVAILABLE",
-      message:
+      error:
         "Someone else reached that slot first. Refresh the page and choose another time.",
     };
   }
@@ -380,7 +394,7 @@ export async function submitPublicBooking(
       return {
         ok: false,
         code: "UNAVAILABLE",
-        message: `${error.message} Please use the enquiry form instead.`,
+        error: `${error.message} Please use the enquiry form instead.`,
       };
     }
 
@@ -394,7 +408,7 @@ export async function submitPublicBooking(
         return {
           ok: false,
           code: "SLOT_UNAVAILABLE",
-          message:
+          error:
             "That time changed while you were booking it. Refresh and choose another slot.",
         };
       }
@@ -405,7 +419,7 @@ export async function submitPublicBooking(
         return {
           ok: false,
           code: "UNAVAILABLE",
-          message:
+          error:
             "Online scheduling is not available for this offer right now. Please use the enquiry form instead.",
         };
       }
@@ -414,8 +428,10 @@ export async function submitPublicBooking(
     return {
       ok: false,
       code: "UNEXPECTED",
-      message:
+      error: publicErrorMessage(
+        error,
         "The booking could not be completed safely. Please try again or use the enquiry form.",
+      ),
     };
   }
 }

@@ -544,10 +544,10 @@ export function CurriculumClient({
         {sections.map((entry) => (
           <section key={entry.section.id} className="settings-section s-padding-0 s-overflow-hidden" aria-label={entry.section.title}>
             <div className="s-row s-align-items-center s-gap-10 s-padding-14px-18px" >
-              <Button className="btn ghost small" type="button" aria-label={`Move section ${entry.section.title} up`} disabled={busy === `ms-${entry.section.id}`} onClick={() => runAction(`ms-${entry.section.id}`, async () => { const r = await moveSectionAction(entry.section.id, "up"); return { ok: r.ok, error: r.error }; })}>
+              <Button className="btn ghost small" type="button" aria-label={`Move section ${entry.section.title} up`} disabled={busy === `ms-${entry.section.id}`} onClick={() => runAction(`ms-${entry.section.id}`, async () => { const r = await moveSectionAction(entry.section.id, "up"); return { ok: r.ok, error: !r.ok ? r.error : undefined }; })}>
                 ↑
               </Button>
-              <Button className="btn ghost small" type="button" aria-label={`Move section ${entry.section.title} down`} disabled={busy === `ms-${entry.section.id}`} onClick={() => runAction(`ms-${entry.section.id}`, async () => { const r = await moveSectionAction(entry.section.id, "down"); return { ok: r.ok, error: r.error }; })}>
+              <Button className="btn ghost small" type="button" aria-label={`Move section ${entry.section.title} down`} disabled={busy === `ms-${entry.section.id}`} onClick={() => runAction(`ms-${entry.section.id}`, async () => { const r = await moveSectionAction(entry.section.id, "down"); return { ok: r.ok, error: !r.ok ? r.error : undefined }; })}>
                 ↓
               </Button>
               {renamingId === entry.section.id ? (
@@ -618,8 +618,8 @@ export function CurriculumClient({
                     <React.Fragment key={lesson.id}>
                       <tr>
                         <td>
-                          <Button className="btn ghost small" type="button" aria-label={`Move lesson ${lesson.title} up`} onClick={() => runAction(`ml-${lesson.id}`, async () => { const r = await moveLessonAction(lesson.id, "up"); return { ok: r.ok, error: r.error }; })}>↑</Button>
-                          <Button className="btn ghost small" type="button" aria-label={`Move lesson ${lesson.title} down`} onClick={() => runAction(`ml-${lesson.id}`, async () => { const r = await moveLessonAction(lesson.id, "down"); return { ok: r.ok, error: r.error }; })}>↓</Button>
+                          <Button className="btn ghost small" type="button" aria-label={`Move lesson ${lesson.title} up`} onClick={() => runAction(`ml-${lesson.id}`, async () => { const r = await moveLessonAction(lesson.id, "up"); return { ok: r.ok, error: !r.ok ? r.error : undefined }; })}>↑</Button>
+                          <Button className="btn ghost small" type="button" aria-label={`Move lesson ${lesson.title} down`} onClick={() => runAction(`ml-${lesson.id}`, async () => { const r = await moveLessonAction(lesson.id, "down"); return { ok: r.ok, error: !r.ok ? r.error : undefined }; })}>↓</Button>
                         </td>
                         <td>
                           <span className="cell-main">{lesson.title}</span>
@@ -631,21 +631,21 @@ export function CurriculumClient({
                           )}
                         </td>
                         <td>
-                          <Input type="checkbox" checked={lesson.required} aria-label={`Required: ${lesson.title}`} disabled={busy === `req-${lesson.id}`} onChange={() => runAction(`req-${lesson.id}`, async () => { const r = await updateLessonAction({ id: lesson.id, required: !lesson.required }); return { ok: r.ok, error: r.error }; })} />
+                          <Input type="checkbox" checked={lesson.required} aria-label={`Required: ${lesson.title}`} disabled={busy === `req-${lesson.id}`} onChange={() => runAction(`req-${lesson.id}`, async () => { const r = await updateLessonAction({ id: lesson.id, required: !lesson.required }); return { ok: r.ok, error: !r.ok ? r.error : undefined }; })} />
                         </td>
                         <td><span className={`lifecycle ${lesson.status}`}>{lesson.status.toUpperCase()}</span></td>
                         <td className="num">{completions}</td>
                         <td>
                           <Button className="btn ghost small" type="button" onClick={() => openLessonEditor({ lesson, completions, resources, quiz, quizStats })}>Edit</Button>{" "}
                           {lesson.status === "draft" ? (
-                            <Button className="btn ghost small" type="button" onClick={() => runAction(`pls-${lesson.id}`, async () => { const r = await publishLessonAction(lesson.id); return { ok: r.ok, error: r.error, notice: r.ok ? "Lesson published — live for learners on next load." : undefined }; })}>Publish</Button>
+                            <Button className="btn ghost small" type="button" onClick={() => runAction(`pls-${lesson.id}`, async () => { const r = await publishLessonAction(lesson.id); return { ok: r.ok, error: !r.ok ? r.error : undefined, notice: r.ok ? "Lesson published — live for learners on next load." : undefined }; })}>Publish</Button>
                           ) : lesson.status === "published" ? (
-                            <Button className="btn ghost small" type="button" onClick={() => runAction(`upls-${lesson.id}`, async () => { const r = await unpublishLessonAction(lesson.id); return { ok: r.ok, error: r.error }; })}>Unpublish</Button>
+                            <Button className="btn ghost small" type="button" onClick={() => runAction(`upls-${lesson.id}`, async () => { const r = await unpublishLessonAction(lesson.id); return { ok: r.ok, error: !r.ok ? r.error : undefined }; })}>Unpublish</Button>
                           ) : (
                             <Button className="btn ghost small" type="button" onClick={() => runAction(`rels-${lesson.id}`, async () => { const r = await restoreArchivedItemAction({ type: "lesson", id: lesson.id }); return { ok: r.ok, error: "error" in r ? r.error : undefined, notice: r.ok ? "Lesson restored to draft." : undefined }; })}>Restore to draft</Button>
                           )}{" "}
                           {lesson.status !== "archived" && (
-                            <Button className="btn ghost small" type="button" onClick={() => { if (window.confirm(`Archive "${lesson.title}"? It will be hidden from learner navigation but kept.`)) runAction(`arls-${lesson.id}`, async () => { const r = await archiveLessonAction(lesson.id); return { ok: r.ok, error: r.error }; }); }}>Archive</Button>
+                            <Button className="btn ghost small" type="button" onClick={() => { if (window.confirm(`Archive "${lesson.title}"? It will be hidden from learner navigation but kept.`)) runAction(`arls-${lesson.id}`, async () => { const r = await archiveLessonAction(lesson.id); return { ok: r.ok, error: !r.ok ? r.error : undefined }; }); }}>Archive</Button>
                           )}{" "}
                           {(lesson.status === "draft" || lesson.status === "archived") && (
                             <Button className="btn ghost small" type="button" onClick={() => { if (window.confirm(`Move "${lesson.title}" to Trash? Recover it from Admin → Trash within 30 days.`)) runAction(`trls-${lesson.id}`, async () => { const r = await trashItemAction({ type: "lesson", id: lesson.id }); return { ok: r.ok, error: "error" in r ? r.error : undefined }; }); }}>Move to Trash</Button>

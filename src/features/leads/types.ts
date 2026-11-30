@@ -17,12 +17,20 @@ export const LEAD_SUBMISSION_STATUSES = [
 export type LeadSubmissionStatus =
   (typeof LEAD_SUBMISSION_STATUSES)[number];
 
-export type LeadActionState =
-  | undefined
-  | { ok: true; message: string }
+/**
+ * Lead form result. The envelope follows ActionResult
+ * (`{ ok: true, data } | { ok: false, error }`); the failure branch also
+ * carries the form extras the UI and tests rely on: the support `requestId`
+ * and per-field `fieldErrors` from server validation.
+ */
+export type SubmitLeadResult =
+  | { ok: true; data: { message: string } }
   | {
       ok: false;
-      message: string;
+      error: string;
       requestId: string;
-      fieldErrors?: Record<string, string[]>;
+      fieldErrors?: Record<string, string[] | undefined>;
     };
+
+/** Backwards-compatible alias for the lead form `useActionState` state. */
+export type LeadActionState = SubmitLeadResult | undefined;

@@ -1,6 +1,7 @@
 "use server";
 
-import { publicErrorMessage } from "@/lib/errors";
+import { toActionResult, type ActionResult } from "@/lib/action-result";
+import { AppError } from "@/lib/errors";
 import { requireAdmin } from "@/lib/auth";
 import { recordAdminAudit } from "@/features/audit/service";
 import { fieldNotePaths, queueIndexNowPaths } from "@/lib/indexnow";
@@ -8,12 +9,6 @@ import { revalidatePath } from "next/cache";
 import * as fieldNoteService from "./service";
 import { createFieldNoteSchema, updateFieldNoteSchema, CreateFieldNoteInput, UpdateFieldNoteInput } from "./types";
 import type { FieldNoteRevision } from "@/lib/db";
-
-export type ActionState<T = unknown> = {
-  ok: boolean;
-  data?: T;
-  error?: string;
-};
 
 function revalidateFieldNotes(slug: string, previousSlug?: string) {
   revalidatePath("/field-notes");
@@ -29,16 +24,16 @@ function revalidateFieldNotes(slug: string, previousSlug?: string) {
 
 export async function createFieldNoteAction(
   input: CreateFieldNoteInput
-): Promise<ActionState<{ id: string; slug: string }>> {
-  try {
+): Promise<ActionResult<{ id: string; slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
 
     const parsed = createFieldNoteSchema.safeParse(input);
     if (!parsed.success) {
-      return {
-        ok: false,
-        error: parsed.error.issues.map((i) => i.message).join(", "),
-      };
+      throw new AppError(
+        "invalid",
+        parsed.error.issues.map((i) => i.message).join(", ")
+      );
     }
 
     const created = await fieldNoteService.createFieldNote(parsed.data);
@@ -46,30 +41,22 @@ export async function createFieldNoteAction(
     revalidateFieldNotes(created.slug);
     await recordAdminAudit({ actorId: session.user.id, action: "field_note.create", entityType: "field_note", entityId: created.id, details: { slug: created.slug } });
 
-    return {
-      ok: true,
-      data: { id: created.id, slug: created.slug },
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to create field note"),
-    };
-  }
+    return { id: created.id, slug: created.slug };
+  }, "Failed to create field note");
 }
 
 export async function updateFieldNoteAction(
   input: UpdateFieldNoteInput
-): Promise<ActionState<{ id: string; slug: string }>> {
-  try {
+): Promise<ActionResult<{ id: string; slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
 
     const parsed = updateFieldNoteSchema.safeParse(input);
     if (!parsed.success) {
-      return {
-        ok: false,
-        error: parsed.error.issues.map((i) => i.message).join(", "),
-      };
+      throw new AppError(
+        "invalid",
+        parsed.error.issues.map((i) => i.message).join(", ")
+      );
     }
 
     const before = await fieldNoteService.getAdminFieldNoteById(parsed.data.id);
@@ -84,20 +71,12 @@ export async function updateFieldNoteAction(
     }
     await recordAdminAudit({ actorId: session.user.id, action: "field_note.update", entityType: "field_note", entityId: updated.id, details: { oldSlug: before?.slug ?? null, newSlug: updated.slug } });
 
-    return {
-      ok: true,
-      data: { id: updated.id, slug: updated.slug },
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to update field note"),
-    };
-  }
+    return { id: updated.id, slug: updated.slug };
+  }, "Failed to update field note");
 }
 
-export async function publishFieldNoteAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function publishFieldNoteAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
 
     const published = await fieldNoteService.publishFieldNote(id, {
@@ -108,20 +87,12 @@ export async function publishFieldNoteAction(id: string): Promise<ActionState<{ 
     await queueIndexNowPaths(fieldNotePaths(published.slug));
     await recordAdminAudit({ actorId: session.user.id, action: "field_note.publish", entityType: "field_note", entityId: id, details: { slug: published.slug, status: "published" } });
 
-    return {
-      ok: true,
-      data: { slug: published.slug },
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to publish field note"),
-    };
-  }
+    return { slug: published.slug };
+  }, "Failed to publish field note");
 }
 
-export async function unpublishFieldNoteAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function unpublishFieldNoteAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
 
     const draft = await fieldNoteService.unpublishFieldNote(id, {
@@ -133,20 +104,12 @@ export async function unpublishFieldNoteAction(id: string): Promise<ActionState<
     await queueIndexNowPaths(fieldNotePaths(draft.slug));
     await recordAdminAudit({ actorId: session.user.id, action: "field_note.unpublish", entityType: "field_note", entityId: id, details: { slug: draft.slug, status: "draft" } });
 
-    return {
-      ok: true,
-      data: { slug: draft.slug },
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to unpublish field note"),
-    };
-  }
+    return { slug: draft.slug };
+  }, "Failed to unpublish field note");
 }
 
-export async function archiveFieldNoteAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function archiveFieldNoteAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
 
     const archived = await fieldNoteService.archiveFieldNote(id, {
@@ -157,29 +120,15 @@ export async function archiveFieldNoteAction(id: string): Promise<ActionState<{ 
     await queueIndexNowPaths(fieldNotePaths(archived.slug));
     await recordAdminAudit({ actorId: session.user.id, action: "field_note.archive", entityType: "field_note", entityId: id, details: { slug: archived.slug, status: "archived" } });
 
-    return {
-      ok: true,
-      data: { slug: archived.slug },
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to archive field note"),
-    };
-  }
+    return { slug: archived.slug };
+  }, "Failed to archive field note");
 }
 
 export async function getFieldNoteRevisionsAction(
   id: string
-): Promise<ActionState<FieldNoteRevision[]>> {
-  try {
+): Promise<ActionResult<FieldNoteRevision[]>> {
+  return toActionResult(async () => {
     await requireAdmin();
-    const revisions = await fieldNoteService.getFieldNoteRevisions(id);
-    return { ok: true, data: revisions };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to load revision history"),
-    };
-  }
+    return fieldNoteService.getFieldNoteRevisions(id);
+  }, "Failed to load revision history");
 }

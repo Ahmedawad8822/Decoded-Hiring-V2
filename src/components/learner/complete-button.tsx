@@ -23,7 +23,7 @@ export function CompleteButton({
     startTransition(async () => {
       try {
         const res = await markLessonCompleteAction(enrollmentId, lessonId);
-        if (!res.ok || !res.data) {
+        if (!res.ok) {
           setError(res.error || "Could not mark lesson complete");
         } else {
           router.push(res.data.nextHref);

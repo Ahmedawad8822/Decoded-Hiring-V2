@@ -140,11 +140,11 @@ async function seedLead(status: "NEW" | "REVIEWED" | "CLOSED") {
 
 test("course publish is atomic: failure writes no row, success writes exactly one", async () => {
   const created = await m.courses.createCourseAction({ title: "Hardening course", slug: `hc-${uid()}` });
-  assert.ok(created.ok, String(created.error));
+  assert.ok(created.ok, !created.ok ? created.error : "expected success");
   const courseId = created.data!.id;
 
   const first = await m.courses.publishCourseAction(courseId);
-  assert.ok(first.ok, String(first.error));
+  assert.ok(first.ok, !first.ok ? first.error : "expected success");
   assert.equal((await rowsFor("course", courseId)).filter((r) => r.action === "course.publish").length, 1);
 
   // Already published: the transition fails, and no second audit row lands.
@@ -270,7 +270,7 @@ test("chained rows verify; tampering breaks the chain at that row", async () => 
   assert.equal(before.ok, true);
 
   const created = await m.courses.createCourseAction({ title: "Chain course", slug: `cc-${uid()}` });
-  assert.ok(created.ok, String(created.error));
+  assert.ok(created.ok, !created.ok ? created.error : "expected success");
   const ok = await m.audit.verifyAuditChain({});
   assert.equal(ok.ok, true);
   assert.ok(ok.ok && ok.checked > 0);

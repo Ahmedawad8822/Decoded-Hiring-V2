@@ -1,7 +1,8 @@
 "use server";
 
 import { requireAdmin, requireUser } from "@/lib/auth";
-import { publicErrorMessage } from "@/lib/errors";
+import { toActionResult, type ActionResult } from "@/lib/action-result";
+import { AppError } from "@/lib/errors";
 import { recordAdminAudit } from "@/features/audit/service";
 import { revalidateCourseSales } from "@/features/courses/actions";
 import { revalidatePath } from "next/cache";
@@ -16,23 +17,16 @@ import {
   submitQuizInputSchema,
 } from "./types";
 
-export type QuizActionState<T = unknown> = {
-  ok: boolean;
-  data?: T;
-  error?: string;
-};
-
-function fail(error: unknown, fallback: string): QuizActionState<never> {
-  return { ok: false, error: publicErrorMessage(error, fallback) };
-}
-
 /** Admin-only quiz create/update. Audited without any question content. */
-export async function saveQuizAction(input: unknown): Promise<QuizActionState<{ id: string; lessonId: string }>> {
-  try {
+export async function saveQuizAction(input: unknown): Promise<ActionResult<{ id: string; lessonId: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const parsed = saveQuizSchema.safeParse(input);
     if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((issue) => issue.message).join(", ") };
+      throw new AppError(
+        "invalid",
+        parsed.error.issues.map((issue) => issue.message).join(", ")
+      );
     }
     const quiz = await upsertLessonQuiz(parsed.data);
     await recordAdminAudit({
@@ -51,19 +45,20 @@ export async function saveQuizAction(input: unknown): Promise<QuizActionState<{ 
     revalidatePath(`/admin/courses/${quiz.courseId}/curriculum`);
     // The sales page renders a quiz badge per lesson.
     await revalidateCourseSales(quiz.courseId);
-    return { ok: true, data: { id: quiz.id, lessonId: quiz.lessonId } };
-  } catch (err: unknown) {
-    return fail(err, "Could not save the quiz");
-  }
+    return { id: quiz.id, lessonId: quiz.lessonId };
+  }, "Could not save the quiz");
 }
 
 /** Admin-only quiz delete. Attempts cascade; the audit records counts only. */
-export async function deleteQuizAction(input: unknown): Promise<QuizActionState<{ id: string }>> {
-  try {
+export async function deleteQuizAction(input: unknown): Promise<ActionResult<{ id: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const parsed = deleteQuizSchema.safeParse(input);
     if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((issue) => issue.message).join(", ") };
+      throw new AppError(
+        "invalid",
+        parsed.error.issues.map((issue) => issue.message).join(", ")
+      );
     }
     const deleted = await deleteLessonQuiz(parsed.data.lessonId);
     await recordAdminAudit({
@@ -76,14 +71,12 @@ export async function deleteQuizAction(input: unknown): Promise<QuizActionState<
     revalidatePath(`/admin/courses/${deleted.courseId}/curriculum`);
     // The sales page renders a quiz badge per lesson.
     await revalidateCourseSales(deleted.courseId);
-    return { ok: true, data: { id: deleted.id } };
-  } catch (err: unknown) {
-    return fail(err, "Could not delete the quiz");
-  }
+    return { id: deleted.id };
+  }, "Could not delete the quiz");
 }
 
 /** Learner submission. Answers are graded server-side; answers stay secret. */
-export async function submitQuizAttemptAction(input: unknown): Promise<QuizActionState<{
+export async function submitQuizAttemptAction(input: unknown): Promise<ActionResult<{
   scorePercent: number;
   correctCount: number;
   totalCount: number;
@@ -92,19 +85,20 @@ export async function submitQuizAttemptAction(input: unknown): Promise<QuizActio
   nextHref: string | null;
   lessonCompleted: boolean;
 }>> {
-  try {
+  return toActionResult(async () => {
     const session = await requireUser();
     const parsed = submitQuizInputSchema.safeParse(input);
     if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((issue) => issue.message).join(", ") };
+      throw new AppError(
+        "invalid",
+        parsed.error.issues.map((issue) => issue.message).join(", ")
+      );
     }
     const result = await submitQuizAttempt(session.user.id, parsed.data);
     revalidatePath(`/learn/courses/${parsed.data.courseSlug}`);
     revalidatePath(`/learn/courses/${parsed.data.courseSlug}/lessons/${parsed.data.lessonSlug}`);
     revalidatePath(`/learn/courses/${parsed.data.courseSlug}/complete`);
     revalidatePath("/learn");
-    return { ok: true, data: result };
-  } catch (err: unknown) {
-    return fail(err, "Could not submit the quiz");
-  }
+    return result;
+  }, "Could not submit the quiz");
 }

@@ -41,7 +41,7 @@ export function LeadForm({
             ? "You are on the research list."
             : "Your context has been saved."}
         </h3>
-        <p>{state.message}</p>
+        <p>{state.data.message}</p>
       </div>
     );
   }
@@ -253,7 +253,7 @@ export function LeadForm({
 
       {state && !state.ok && (
         <p className="hg-form-status hg-full" role="alert">
-          {state.message} Reference: {state.requestId.slice(0, 8)}
+          {state.error} Reference: {state.requestId.slice(0, 8)}
         </p>
       )}
       <div className="hg-actions hg-full">

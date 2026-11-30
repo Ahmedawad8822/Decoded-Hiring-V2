@@ -1,6 +1,7 @@
 "use server";
 
-import { publicErrorMessage } from "@/lib/errors";
+import { toActionResult, type ActionResult } from "@/lib/action-result";
+import { AppError } from "@/lib/errors";
 import { requireAdmin } from "@/lib/auth";
 import { recordAdminAudit } from "@/features/audit/service";
 import { guidePaths, queueIndexNowPaths } from "@/lib/indexnow";
@@ -8,24 +9,18 @@ import { revalidatePath } from "next/cache";
 import * as guideService from "./service";
 import { createGuideSchema, updateGuideSchema, CreateGuideInput, UpdateGuideInput } from "./types";
 
-export type ActionState<T = unknown> = {
-  ok: boolean;
-  data?: T;
-  error?: string;
-};
-
 export async function createGuideAction(
   input: CreateGuideInput
-): Promise<ActionState<{ id: string; slug: string }>> {
-  try {
+): Promise<ActionResult<{ id: string; slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
 
     const parsed = createGuideSchema.safeParse(input);
     if (!parsed.success) {
-      return {
-        ok: false,
-        error: parsed.error.issues.map((i) => i.message).join(", "),
-      };
+      throw new AppError(
+        "invalid",
+        parsed.error.issues.map((i) => i.message).join(", ")
+      );
     }
 
     const created = await guideService.createGuide(parsed.data);
@@ -36,30 +31,22 @@ export async function createGuideAction(
     revalidatePath(`/guides/${created.slug}`);
     revalidatePath("/admin/content");
 
-    return {
-      ok: true,
-      data: { id: created.id, slug: created.slug },
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to create guide"),
-    };
-  }
+    return { id: created.id, slug: created.slug };
+  }, "Failed to create guide");
 }
 
 export async function updateGuideAction(
   input: UpdateGuideInput
-): Promise<ActionState<{ id: string; slug: string }>> {
-  try {
+): Promise<ActionResult<{ id: string; slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
 
     const parsed = updateGuideSchema.safeParse(input);
     if (!parsed.success) {
-      return {
-        ok: false,
-        error: parsed.error.issues.map((i) => i.message).join(", "),
-      };
+      throw new AppError(
+        "invalid",
+        parsed.error.issues.map((i) => i.message).join(", ")
+      );
     }
 
     // /guides/[slug] is static/ISR: a rename must also drop the cached page
@@ -80,20 +67,12 @@ export async function updateGuideAction(
       await queueIndexNowPaths(guidePaths(updated.slug, before ? [before.slug] : []));
     }
 
-    return {
-      ok: true,
-      data: { id: updated.id, slug: updated.slug },
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to update guide"),
-    };
-  }
+    return { id: updated.id, slug: updated.slug };
+  }, "Failed to update guide");
 }
 
-export async function publishGuideAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function publishGuideAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
 
     const published = await guideService.publishGuide(id);
@@ -105,20 +84,12 @@ export async function publishGuideAction(id: string): Promise<ActionState<{ slug
     revalidatePath("/admin/content");
     await queueIndexNowPaths(guidePaths(published.slug));
 
-    return {
-      ok: true,
-      data: { slug: published.slug },
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to publish guide"),
-    };
-  }
+    return { slug: published.slug };
+  }, "Failed to publish guide");
 }
 
-export async function unpublishGuideAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function unpublishGuideAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
 
     const draft = await guideService.unpublishGuide(id);
@@ -131,20 +102,12 @@ export async function unpublishGuideAction(id: string): Promise<ActionState<{ sl
     // The URL just left the public index — ping it so crawlers drop it.
     await queueIndexNowPaths(guidePaths(draft.slug));
 
-    return {
-      ok: true,
-      data: { slug: draft.slug },
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to unpublish guide"),
-    };
-  }
+    return { slug: draft.slug };
+  }, "Failed to unpublish guide");
 }
 
-export async function archiveGuideAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function archiveGuideAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
 
     const archived = await guideService.archiveGuide(id);
@@ -156,14 +119,6 @@ export async function archiveGuideAction(id: string): Promise<ActionState<{ slug
     revalidatePath("/admin/content");
     await queueIndexNowPaths(guidePaths(archived.slug));
 
-    return {
-      ok: true,
-      data: { slug: archived.slug },
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: publicErrorMessage(err, "Failed to archive guide"),
-    };
-  }
+    return { slug: archived.slug };
+  }, "Failed to archive guide");
 }

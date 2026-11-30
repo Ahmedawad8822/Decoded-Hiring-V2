@@ -1,6 +1,7 @@
 "use server";
 
-import { publicErrorMessage } from "@/lib/errors";
+import { toActionResult, type ActionResult } from "@/lib/action-result";
+import { AppError } from "@/lib/errors";
 import { requireAdmin } from "@/lib/auth";
 import { recordAdminAudit } from "@/features/audit/service";
 import { coursePaths, queueIndexNowPaths } from "@/lib/indexnow";
@@ -16,16 +17,6 @@ import {
   sectionReleaseSchema,
   lessonReleaseSchema,
 } from "./types";
-
-export type ActionState<T = unknown> = {
-  ok: boolean;
-  data?: T;
-  error?: string;
-};
-
-function fail(error: unknown, fallback: string): ActionState<never> {
-  return { ok: false, error: publicErrorMessage(error, fallback) };
-}
 
 /**
  * Expire the public sales surfaces together: the `/courses` list, the
@@ -52,33 +43,31 @@ export async function revalidateCourseSales(courseId: string): Promise<void> {
   }
 }
 
+function invalidMessages(issues: { message: string }[]): AppError {
+  return new AppError("invalid", issues.map((i) => i.message).join(", "));
+}
+
 export async function createCourseAction(
   input: unknown
-): Promise<ActionState<{ id: string; slug: string }>> {
-  try {
+): Promise<ActionResult<{ id: string; slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const parsed = createCourseSchema.safeParse(input);
-    if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
-    }
+    if (!parsed.success) throw invalidMessages(parsed.error.issues);
     const created = await courseService.createCourse(parsed.data);
     await recordAdminAudit({ actorId: session.user.id, action: "course.create", entityType: "course", entityId: created.id, details: { slug: created.slug, certificateEnabled: created.certificateEnabled } });
     revalidatePath("/admin/courses");
-    return { ok: true, data: { id: created.id, slug: created.slug } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to create course");
-  }
+    return { id: created.id, slug: created.slug };
+  }, "Failed to create course");
 }
 
 export async function updateCourseAction(
   input: unknown
-): Promise<ActionState<{ id: string; slug: string }>> {
-  try {
+): Promise<ActionResult<{ id: string; slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const parsed = updateCourseSchema.safeParse(input);
-    if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
-    }
+    if (!parsed.success) throw invalidMessages(parsed.error.issues);
     const before = await courseService.getAdminCourseById(parsed.data.id);
     const updated = await courseService.updateCourse(parsed.data.id, parsed.data);
     await recordAdminAudit({ actorId: session.user.id, action: "course.update", entityType: "course", entityId: updated.id, details: { slug: updated.slug, certificateEnabled: updated.certificateEnabled, sequential: updated.sequential } });
@@ -88,99 +77,83 @@ export async function updateCourseAction(
     if (updated.status === "published") {
       await queueIndexNowPaths(coursePaths(updated.slug, before ? [before.slug] : []));
     }
-    return { ok: true, data: { id: updated.id, slug: updated.slug } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to update course");
-  }
+    return { id: updated.id, slug: updated.slug };
+  }, "Failed to update course");
 }
 
-export async function publishCourseAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function publishCourseAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const course = await courseService.publishCourse(id, session.user.id);
     revalidatePath("/admin/courses");
     revalidatePath(`/learn/courses/${course.slug}`);
     revalidateCourseSalesPaths(course.slug, course.slug);
     await queueIndexNowPaths(coursePaths(course.slug));
-    return { ok: true, data: { slug: course.slug } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to publish course");
-  }
+    return { slug: course.slug };
+  }, "Failed to publish course");
 }
 
-export async function unpublishCourseAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function unpublishCourseAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const course = await courseService.unpublishCourse(id, session.user.id);
     revalidatePath("/admin/courses");
     revalidateCourseSalesPaths(course.slug, course.slug);
     // The sales page just left the public index — ping it for removal.
     await queueIndexNowPaths(coursePaths(course.slug));
-    return { ok: true, data: { slug: course.slug } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to unpublish course");
-  }
+    return { slug: course.slug };
+  }, "Failed to unpublish course");
 }
 
-export async function archiveCourseAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function archiveCourseAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const course = await courseService.archiveCourse(id, session.user.id);
     revalidatePath("/admin/courses");
     revalidateCourseSalesPaths(course.slug, course.slug);
     await queueIndexNowPaths(coursePaths(course.slug));
-    return { ok: true, data: { slug: course.slug } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to archive course");
-  }
+    return { slug: course.slug };
+  }, "Failed to archive course");
 }
 
 export async function createSectionAction(
   input: unknown
-): Promise<ActionState<{ id: string }>> {
-  try {
+): Promise<ActionResult<{ id: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const parsed = createSectionSchema.safeParse(input);
-    if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
-    }
+    if (!parsed.success) throw invalidMessages(parsed.error.issues);
     const section = await courseService.createSection(parsed.data);
     await recordAdminAudit({ actorId: session.user.id, action: "course_section.create", entityType: "course_section", entityId: section.id, details: { courseId: section.courseId } });
     revalidatePath(`/admin/courses/${section.courseId}/curriculum`);
     await revalidateCourseSales(section.courseId);
-    return { ok: true, data: { id: section.id } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to create section");
-  }
+    return { id: section.id };
+  }, "Failed to create section");
 }
 
 export async function renameSectionAction(
   input: unknown
-): Promise<ActionState<{ id: string }>> {
-  try {
+): Promise<ActionResult<{ id: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const parsed = renameSectionSchema.safeParse(input);
-    if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
-    }
+    if (!parsed.success) throw invalidMessages(parsed.error.issues);
     const section = await courseService.renameSection(parsed.data.id, parsed.data.title);
     await recordAdminAudit({ actorId: session.user.id, action: "course_section.rename", entityType: "course_section", entityId: section.id, details: { courseId: section.courseId } });
     revalidatePath(`/admin/courses/${section.courseId}/curriculum`);
     await revalidateCourseSales(section.courseId);
-    return { ok: true, data: { id: section.id } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to rename section");
-  }
+    return { id: section.id };
+  }, "Failed to rename section");
 }
 
 export async function moveSectionAction(
   id: string,
   direction: "up" | "down"
-): Promise<ActionState<null>> {
-  try {
+): Promise<ActionResult<null>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     if (direction !== "up" && direction !== "down") {
-      return { ok: false, error: "Direction must be 'up' or 'down'." };
+      throw new AppError("invalid", "Direction must be 'up' or 'down'.");
     }
     const sections = await courseService.moveSection(id, direction);
     await recordAdminAudit({ actorId: session.user.id, action: "course_section.move", entityType: "course_section", entityId: id, details: { direction } });
@@ -192,115 +165,95 @@ export async function moveSectionAction(
       revalidatePath(`/admin/courses/${courseId}/curriculum`);
       await revalidateCourseSales(courseId);
     }
-    return { ok: true, data: null };
-  } catch (err: unknown) {
-    return fail(err, "Failed to move section");
-  }
+    return null;
+  }, "Failed to move section");
 }
 
 export async function updateSectionReleaseAction(
   input: unknown
-): Promise<ActionState<{ id: string }>> {
-  try {
+): Promise<ActionResult<{ id: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const parsed = sectionReleaseSchema.safeParse(input);
-    if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
-    }
+    if (!parsed.success) throw invalidMessages(parsed.error.issues);
     const section = await courseService.updateSectionRelease(parsed.data);
     await recordAdminAudit({ actorId: session.user.id, action: "course_section.release", entityType: "course_section", entityId: section.id, details: { courseId: section.courseId, releaseMode: section.releaseMode } });
     revalidatePath(`/admin/courses/${section.courseId}/curriculum`);
     await revalidateCourseSales(section.courseId);
-    return { ok: true, data: { id: section.id } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to update section release");
-  }
+    return { id: section.id };
+  }, "Failed to update section release");
 }
 
 export async function createLessonAction(
   input: unknown
-): Promise<ActionState<{ id: string; slug: string }>> {
-  try {
+): Promise<ActionResult<{ id: string; slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const parsed = createLessonSchema.safeParse(input);
-    if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
-    }
+    if (!parsed.success) throw invalidMessages(parsed.error.issues);
     const lesson = await courseService.createLesson(parsed.data);
     await recordAdminAudit({ actorId: session.user.id, action: "lesson.create", entityType: "lesson", entityId: lesson.id, details: { courseId: lesson.courseId, slug: lesson.slug, isPreview: lesson.isPreview, durationMinutes: lesson.durationMinutes } });
     revalidatePath(`/admin/courses/${lesson.courseId}/curriculum`);
     await revalidateCourseSales(lesson.courseId);
-    return { ok: true, data: { id: lesson.id, slug: lesson.slug } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to create lesson");
-  }
+    return { id: lesson.id, slug: lesson.slug };
+  }, "Failed to create lesson");
 }
 
 export async function updateLessonAction(
   input: unknown
-): Promise<ActionState<{ id: string; slug: string }>> {
-  try {
+): Promise<ActionResult<{ id: string; slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const parsed = updateLessonSchema.safeParse(input);
-    if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
-    }
+    if (!parsed.success) throw invalidMessages(parsed.error.issues);
     const lesson = await courseService.updateLesson(parsed.data.id, parsed.data);
     await recordAdminAudit({ actorId: session.user.id, action: "lesson.update", entityType: "lesson", entityId: lesson.id, details: { courseId: lesson.courseId, slug: lesson.slug, isPreview: lesson.isPreview, durationMinutes: lesson.durationMinutes } });
     revalidatePath(`/admin/courses/${lesson.courseId}/curriculum`);
     await revalidateCourseSales(lesson.courseId);
-    return { ok: true, data: { id: lesson.id, slug: lesson.slug } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to update lesson");
-  }
+    return { id: lesson.id, slug: lesson.slug };
+  }, "Failed to update lesson");
 }
 
-export async function publishLessonAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function publishLessonAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const lesson = await courseService.publishLesson(id);
     await recordAdminAudit({ actorId: session.user.id, action: "lesson.publish", entityType: "lesson", entityId: id, details: { courseId: lesson.courseId, slug: lesson.slug, status: "published" } });
     revalidatePath(`/admin/courses/${lesson.courseId}/curriculum`);
     await revalidateCourseSales(lesson.courseId);
-    return { ok: true, data: { slug: lesson.slug } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to publish lesson");
-  }
+    return { slug: lesson.slug };
+  }, "Failed to publish lesson");
 }
 
-export async function unpublishLessonAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function unpublishLessonAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const lesson = await courseService.unpublishLesson(id);
     await recordAdminAudit({ actorId: session.user.id, action: "lesson.unpublish", entityType: "lesson", entityId: id, details: { courseId: lesson.courseId, slug: lesson.slug, status: "draft" } });
     revalidatePath(`/admin/courses/${lesson.courseId}/curriculum`);
     await revalidateCourseSales(lesson.courseId);
-    return { ok: true, data: { slug: lesson.slug } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to unpublish lesson");
-  }
+    return { slug: lesson.slug };
+  }, "Failed to unpublish lesson");
 }
 
-export async function archiveLessonAction(id: string): Promise<ActionState<{ slug: string }>> {
-  try {
+export async function archiveLessonAction(id: string): Promise<ActionResult<{ slug: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const lesson = await courseService.archiveLesson(id);
     await recordAdminAudit({ actorId: session.user.id, action: "lesson.archive", entityType: "lesson", entityId: id, details: { courseId: lesson.courseId, slug: lesson.slug, status: "archived" } });
     revalidatePath(`/admin/courses/${lesson.courseId}/curriculum`);
-    return { ok: true, data: { slug: lesson.slug } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to archive lesson");
-  }
+    return { slug: lesson.slug };
+  }, "Failed to archive lesson");
 }
 
 export async function moveLessonAction(
   id: string,
   direction: "up" | "down"
-): Promise<ActionState<null>> {
-  try {
+): Promise<ActionResult<null>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     if (direction !== "up" && direction !== "down") {
-      return { ok: false, error: "Direction must be 'up' or 'down'." };
+      throw new AppError("invalid", "Direction must be 'up' or 'down'.");
     }
     const lessons = await courseService.moveLesson(id, direction);
     await recordAdminAudit({ actorId: session.user.id, action: "lesson.move", entityType: "lesson", entityId: id, details: { direction } });
@@ -312,27 +265,21 @@ export async function moveLessonAction(
       revalidatePath(`/admin/courses/${courseId}/curriculum`);
       await revalidateCourseSales(courseId);
     }
-    return { ok: true, data: null };
-  } catch (err: unknown) {
-    return fail(err, "Failed to move lesson");
-  }
+    return null;
+  }, "Failed to move lesson");
 }
 
 export async function updateLessonReleaseAction(
   input: unknown
-): Promise<ActionState<{ id: string }>> {
-  try {
+): Promise<ActionResult<{ id: string }>> {
+  return toActionResult(async () => {
     const session = await requireAdmin();
     const parsed = lessonReleaseSchema.safeParse(input);
-    if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
-    }
+    if (!parsed.success) throw invalidMessages(parsed.error.issues);
     const lesson = await courseService.updateLessonRelease(parsed.data);
     await recordAdminAudit({ actorId: session.user.id, action: "lesson.release", entityType: "lesson", entityId: lesson.id, details: { courseId: lesson.courseId, releaseMode: lesson.releaseMode } });
     revalidatePath(`/admin/courses/${lesson.courseId}/curriculum`);
     await revalidateCourseSales(lesson.courseId);
-    return { ok: true, data: { id: lesson.id } };
-  } catch (err: unknown) {
-    return fail(err, "Failed to update lesson release");
-  }
+    return { id: lesson.id };
+  }, "Failed to update lesson release");
 }

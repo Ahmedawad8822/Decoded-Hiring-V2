@@ -38,15 +38,15 @@ export function PersonTags({
     setError(null);
     const res = await addPersonTagAction({ userId, tag });
     setBusy(false);
-    if (!res.ok || !res.data) {
+    if (!res.ok) {
       setError(res.error || "Could not add the tag");
       return;
     }
     setInput("");
     setTags((prev) =>
-      prev.some((t) => t.tag === res.data!.tag)
+      prev.some((t) => t.tag === res.data.tag)
         ? prev
-        : [...prev, { tag: res.data!.tag, source: "admin" as const }].sort((a, b) =>
+        : [...prev, { tag: res.data.tag, source: "admin" as const }].sort((a, b) =>
             a.tag < b.tag ? -1 : 1,
           ),
     );

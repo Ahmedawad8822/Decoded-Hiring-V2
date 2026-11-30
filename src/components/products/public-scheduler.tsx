@@ -173,13 +173,13 @@ export function PublicScheduler({
         <CheckCircle2 aria-hidden="true" />
         <div>
           <p className="hg-kicker">Time reserved</p>
-          <h3>{dayLabel(state.startAt, state.timezone)}</h3>
+          <h3>{dayLabel(state.data.startAt, state.data.timezone)}</h3>
           <p>
-            {timeLabel(state.startAt, state.timezone)} · {model.durationMinutes}{" "}
-            minutes · {state.timezone}
+            {timeLabel(state.data.startAt, state.data.timezone)} · {model.durationMinutes}{" "}
+            minutes · {state.data.timezone}
           </p>
-          <p>{state.message}</p>
-          <small>Booking reference: {state.bookingId.slice(0, 12)}</small>
+          <p>{state.data.message}</p>
+          <small>Booking reference: {state.data.bookingId.slice(0, 12)}</small>
         </div>
       </div>
     );
@@ -396,7 +396,7 @@ export function PublicScheduler({
         {state && !state.ok && (
           <div className="hg-scheduler-alert" role="alert">
             <RefreshCw aria-hidden="true" />
-            <span>{state.message}</span>
+            <span>{state.error}</span>
           </div>
         )}
 
