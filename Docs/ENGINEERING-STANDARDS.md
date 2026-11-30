@@ -70,8 +70,11 @@ Always go through `src/lib/cloudflare/bindings.ts` (`getCloudflareBindings`, `ge
 | Workflow / job | What it enforces |
 |---|---|
 | `ci.yml` `verify` | `npm ci`, `npm run lint` (zero warnings), `npm run typecheck`, `npm test`, `npm run db:migrate:local`, `npm run build` (fake `BETTER_AUTH_SECRET`, local Miniflare only) |
-| `ci.yml` `e2e` (after `verify`) | `npm run test:e2e:ci`, 40-minute timeout; Playwright artifacts uploaded on failure |
-| `ci.yml` `worker-size` (after `verify`) | `npm run cf:build` then `npm run cf:size`: uncompressed Worker must stay within **20480 KiB** (Free/Paid limit 64 MiB; gzip informational only) |
+| `ci.yml` `changes` | Cheap path filter (git diff, no extra action), fail-safe: a PR is docs-only only when **every** changed file is on the allowlist (`Docs/**`, root `*.md`, `.github/dependabot.yml`, the `audit`/`lighthouse`/`codeql` workflows, `.gitleaksignore`). Any other path, including new config files, runs every job. Pushes to `main` always run every job |
+| `ci.yml` `e2e` (after `verify`+`changes`, code changes only) | `npm run test:e2e:ci`, 40-minute timeout; Playwright artifacts uploaded on failure. Skipped on docs-only PRs. Browsers cached at `~/.cache/ms-playwright` (keyed on the lockfile, which pins `@playwright/test`) |
+| `ci.yml` `worker-size` (after `verify`+`changes`, code changes only) | `npm run cf:build` then `npm run cf:size`: uncompressed Worker must stay within **20480 KiB** (Free/Paid limit 64 MiB; gzip informational only). Skipped on docs-only PRs |
+| `ci.yml` `verify` / `worker-size` Next cache | `.next/cache` cached (keyed on lockfile + Next/ts configs); shared key because `cf:build` runs a Next build internally |
+| `ci.yml` `ci-gate` (always runs) | Fails unless `verify` is green and, on code changes, `e2e` and `worker-size` succeeded. GitHub reports a job skipped by its `if:` as passing for required checks, so the existing required checks keep working; requiring `CI gate (required)` as well is optional belt-and-braces |
 | `audit.yml` | `npm audit --omit=dev --audit-level=high` on PRs, `main`, and weekly. Known dev-only moderates are listed in `Docs/Engineering/DEPENDENCY-AUDIT.md` |
 | `codeql.yml` | Manual `workflow_dispatch` only |
 
