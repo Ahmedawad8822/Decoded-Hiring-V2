@@ -82,6 +82,7 @@ function HomeBlock({
                 alt="Studio portrait of Ahmed Awad"
                 fill
                 priority
+                fetchPriority="high"
                 unoptimized={Boolean(section.imageSrc)}
                 sizes="(max-width: 860px) 90vw, 42vw"
               />
