@@ -92,6 +92,7 @@ export default async function CoachingPage() {
             width={1280}
             height={853}
             priority
+            fetchPriority="high"
             sizes="(max-width: 800px) 100vw, 42vw"
           />
         </figure>

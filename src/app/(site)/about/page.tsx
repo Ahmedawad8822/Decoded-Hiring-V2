@@ -93,6 +93,7 @@ export default function AboutPage() {
             alt="Ahmed Awad reflecting beside a window"
             fill
             priority
+            fetchPriority="high"
             sizes="(max-width: 800px) 100vw, 42vw"
           />
           <figcaption>Agency → in-house → regional leadership → AI</figcaption>

@@ -102,6 +102,7 @@ export default async function WorkshopPage() {
             width={1122}
             height={1402}
             priority
+            fetchPriority="high"
             sizes="(max-width: 800px) 100vw, 42vw"
           />
         </figure>

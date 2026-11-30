@@ -87,10 +87,15 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
-  // On Cloudflare Workers /_next/image returned originals unresized, adding a
-  // Worker hop (CPU + request budget) to every image and delaying LCP. Images
-  // in /public are already web-sized, so serve them as static assets.
-  images: { unoptimized: true },
+  // On Cloudflare Workers /_next/image returned originals unresized through an
+  // extra Worker hop. A custom loader serves pre-generated static WebP variants
+  // (npm run images:variants) so phones download phone-sized photos.
+  images: {
+    loader: "custom",
+    loaderFile: "./src/lib/image-loader.ts",
+    deviceSizes: [480, 768, 1080, 1440],
+    imageSizes: [],
+  },
   reactStrictMode: true,
   serverExternalPackages: ["wrangler", "miniflare", "esbuild"],
   // Static pages that read D1 at build time each start a local workerd on the

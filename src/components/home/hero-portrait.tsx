@@ -36,6 +36,7 @@ export function HeroPortrait({ alt, signal }: HeroPortraitProps) {
           alt={alt}
           fill
           priority
+          fetchPriority="high"
           sizes="(max-width: 860px) 88vw, 42vw"
           className="hero-portrait__image"
         />

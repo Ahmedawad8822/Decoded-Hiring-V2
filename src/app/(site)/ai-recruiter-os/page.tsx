@@ -71,6 +71,7 @@ export default async function AiRecruiterOsPage() {
             width={1280}
             height={852}
             priority
+            fetchPriority="high"
             sizes="(max-width: 800px) 100vw, 44vw"
           />
         </figure>
