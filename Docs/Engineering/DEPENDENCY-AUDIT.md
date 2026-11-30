@@ -78,3 +78,9 @@ for copies nested under `@better-auth/cli` (better-auth 1.4.22, drizzle-orm 0.41
 - **CodeQL** (`.github/workflows/codeql.yml`): `javascript-typescript` analysis on manual `workflow_dispatch` runs. Results appear under Security -> Code scanning.
 - **npm audit gate** (`.github/workflows/audit.yml`): `npm audit --omit=dev --audit-level=high` on PRs, pushes to `main` and weekly. Fails on high/critical production advisories. The historical esbuild / drizzle-kit findings above are now resolved by the scoped override; drizzle-kit is a development dependency.
 - Dependabot is enabled; changes still pass the normal pull-request checks.
+
+## Held: @opennextjs/cloudflare 1.20.18 (2026-11-30)
+
+Dependabot #114 bumped `@opennextjs/cloudflare` 1.20.17 → 1.20.18, which brings `@opennextjs/aws` 4.1.16 → 4.2.0. In 4.2.0 the edge converter (`overrides/converters/edge.js`) does `import cookieParser from "cookie"` and calls `cookieParser.parse(...)`. `cookie` 1.x is CommonJS with `__esModule: true` and no default export, so the bundled default is `undefined` and `convertFrom` throws `Cannot read properties of undefined (reading 'parse')`. Because the app has middleware (`src/proxy.ts`), every request with a `Cookie` header goes through that converter: all signed-in pages and every server action return 500. Anonymous GETs keep working, which is why only the Worker e2e caught it (6 failures).
+
+Decision: stay on 1.20.17; Dependabot ignores exactly 1.20.18. Before adopting the next release, run `npm run test:e2e:worker`.

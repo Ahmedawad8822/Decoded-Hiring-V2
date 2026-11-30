@@ -21,6 +21,12 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "@opennextjs/cloudflare"
         update-types: ["version-update:semver-major"]
+      # 1.20.18 pulls @opennextjs/aws 4.2.0, whose edge converter default-
+      # imports `cookie` (1.x has no default export): every request with a
+      # Cookie header 500s when middleware (src/proxy.ts) exists. Re-test the
+      # next release with the Worker e2e before adopting it.
+      - dependency-name: "@opennextjs/cloudflare"
+        versions: ["1.20.18"]
       - dependency-name: wrangler
         update-types: ["version-update:semver-major"]
       - dependency-name: better-auth

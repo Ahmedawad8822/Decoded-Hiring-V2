@@ -43,6 +43,6 @@ Who decides: production rollbacks are an owner call except during an outage, whe
 
 ## 3. Staging review
 
-- **What exists:** `dh-cputest` on workers.dev, with its own D1 database and R2 buckets (`wrangler.jsonc` env `cputest`). It answers, but its last deploy is from 2026-11-26, several production releases behind, and its database may lack recent migrations.
-- **Gaps:** no step keeps staging in sync; production releases go straight from local CI to production.
+- **What exists:** `dh-cputest` on workers.dev, with its own D1 database and R2 buckets (`wrangler.jsonc` env `cputest`). It was several releases behind until 2026-11-30, when it was redeployed from `main` (migrations already current). Workers Builds should keep it in sync from `main`, but its build history isn't visible to the CLI token; check the dashboard if it falls behind again.
+- **Release step:** `npm run deploy:staging` now deploys the same commit to staging first (see `DEPLOYMENT.md`).
 - **Recommendation:** before each production deploy, apply migrations and deploy the same commit to `cputest`, run the acceptance routes and the Worker e2e against it, then deploy production. This catches environment-only problems (bindings, secrets, cron) that local CI can't.
