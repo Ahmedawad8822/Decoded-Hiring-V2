@@ -25,7 +25,7 @@ Contributor conventions for the current implementation. Related: `Docs/DEFINITIO
 | Domain errors | Mission 08 domains keep their own typed classes with machine codes: `SchedulingDomainError` (`scheduling/errors.ts`), `CommerceDomainError` (`commerce/orders.ts`), `LeadDomainError` (`leads/service.ts`). Public actions map codes to safe messages; do not pass raw domain messages through |
 | Route handlers | Catch, then respond with `publicErrorMessage` and `httpStatusFor` (see `app/api/*/upload/route.ts`) |
 
-**Gap:** the older Guide, Field Note, Course, Enrollment and Progress actions return their own local `ActionState` type (`{ ok, data?, error? }`) built by a per-file `fail()` helper, not `ActionResult` / `toActionResult`. Only the Editorial AI actions use `toActionResult`. New actions must use `toActionResult`. Also `offers/service.ts` throws plain `Error` for validation, which `publicErrorMessage` would hide behind the fallback.
+**Gap:** all server actions return `ActionResult` now (Guide, Field Note, Course, Enrollment, Progress, Note, Quiz, People, Lead, scheduling and commerce actions were migrated off their local `ActionState` types and per-file `fail()` helpers). Form actions that need more than a message on failure (lead/scheduling `useActionState` forms) extend the failure branch with the extras the UI branches on (`requestId`/`fieldErrors` for leads, machine `code`/`fieldErrors` for scheduling) while keeping the `{ ok: true, data } | { ok: false, error }` envelope. Also `offers/service.ts` throws plain `Error` for validation, which `publicErrorMessage` would hide behind the fallback.
 
 ## 3. Auth gates
 

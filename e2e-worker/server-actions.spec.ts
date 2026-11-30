@@ -32,10 +32,10 @@ test("HTTP server actions keep article lifecycles and commerce fresh on the firs
     expect(response.status(), name).toBe(200);
     expect(response.headers()["x-opennext-cache"]).not.toBe("HIT");
     const text = await response.text();
-    // These actions return plain ActionState JSON in their Flight value row.
+    // These actions return plain ActionResult JSON in their Flight value row.
     const row = text.split("\n").map((line) => line.slice(line.indexOf(":") + 1))
       .find((line) => line.startsWith('{"ok":'));
-    if (!row) throw new Error(`${name} returned no ActionState: ${text.slice(0, 1000)}`);
+    if (!row) throw new Error(`${name} returned no ActionResult: ${text.slice(0, 1000)}`);
     const value = JSON.parse(row);
     expect(value.ok, `${name}: ${JSON.stringify(value)}`).toBe(true);
     await response.dispose();

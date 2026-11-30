@@ -105,12 +105,12 @@ test("guide create/update/publish write audit rows with actor, slugs and status"
   const a = `ag-a-${uid()}`;
   const b = `ag-b-${uid()}`;
   const created = await m.guides.createGuideAction({ title: "Audit guide", slug: a, author: "Test", body: [] });
-  assert.ok(created.ok, String(created.error));
+  assert.ok(created.ok, !created.ok ? created.error : "expected success");
   const id = created.data!.id;
   const upd = await m.guides.updateGuideAction({ id, slug: b });
-  assert.ok(upd.ok, String(upd.error));
+  assert.ok(upd.ok, !upd.ok ? upd.error : "expected success");
   const pub = await m.guides.publishGuideAction(id);
-  assert.ok(pub.ok, String(pub.error));
+  assert.ok(pub.ok, !pub.ok ? pub.error : "expected success");
 
   const rows = await rowsFor("guide", id);
   assert.deepEqual(rows.map((r) => r.action).sort(), ["guide.create", "guide.publish", "guide.update"]);
@@ -124,10 +124,10 @@ test("guide create/update/publish write audit rows with actor, slugs and status"
 test("field note create + archive write audit rows", async () => {
   const slug = `an-${uid()}`;
   const created = await m.notes.createFieldNoteAction({ title: "Audit note", slug, body: [] } as never);
-  assert.ok(created.ok, String(created.error));
+  assert.ok(created.ok, !created.ok ? created.error : "expected success");
   const id = created.data!.id;
   const arch = await m.notes.archiveFieldNoteAction(id);
-  assert.ok(arch.ok, String(arch.error));
+  assert.ok(arch.ok, !arch.ok ? arch.error : "expected success");
   const rows = await rowsFor("field_note", id);
   assert.deepEqual(rows.map((r) => r.action).sort(), ["field_note.archive", "field_note.create"]);
 });
@@ -153,47 +153,47 @@ for (const kind of ["guide", "note"] as const) {
     }
     revalidatedPaths.length = 0;
     const created = await actions.create({ title: "Sitemap freshness", slug, author: "Test", body: [] });
-    assert.ok(created.ok, String(created.error));
+    assert.ok(created.ok, !created.ok ? created.error : "expected success");
     const id = created.data!.id;
     paths(slug);
     for (const mutate of [actions.publish, actions.unpublish, actions.publish]) {
       const result = await mutate(id);
-      assert.ok(result.ok, String(result.error));
+      assert.ok(result.ok, !result.ok ? result.error : "expected success");
       paths(slug);
     }
     const renamed = `${slug}-renamed`;
     const edited = await actions.update({ id, slug: renamed, title: "Edited" });
-    assert.ok(edited.ok, String(edited.error));
+    assert.ok(edited.ok, !edited.ok ? edited.error : "expected success");
     paths(renamed, slug);
     const archived = await actions.archive(id);
-    assert.ok(archived.ok, String(archived.error));
+    assert.ok(archived.ok, !archived.ok ? archived.error : "expected success");
     paths(renamed);
   });
 }
 
 test("course, section and lesson mutations write audit rows", async () => {
   const course = await m.courses.createCourseAction({ title: "Audit course", slug: `ac-${uid()}` });
-  assert.ok(course.ok, String(course.error));
+  assert.ok(course.ok, !course.ok ? course.error : "expected success");
   const courseId = course.data!.id;
   const section = await m.courses.createSectionAction({ courseId, title: "Section one" });
-  assert.ok(section.ok, String(section.error));
+  assert.ok(section.ok, !section.ok ? section.error : "expected success");
   const lesson = await m.courses.createLessonAction({
     courseId,
     sectionId: section.data!.id,
     title: "Lesson one",
     slug: `al-${uid()}`,
   });
-  assert.ok(lesson.ok, String(lesson.error));
+  assert.ok(lesson.ok, !lesson.ok ? lesson.error : "expected success");
   const updated = await m.courses.updateLessonAction({ id: lesson.data!.id, isPreview: true, durationMinutes: 8 });
-  assert.ok(updated.ok, String(updated.error));
+  assert.ok(updated.ok, !updated.ok ? updated.error : "expected success");
   const updateAudit = (await rowsFor("lesson", lesson.data!.id)).find((row) => row.action === "lesson.update")!;
   assert.equal(updateAudit.actorId, adminId);
   assert.equal(JSON.parse(updateAudit.details!).isPreview, true);
   assert.equal(JSON.parse(updateAudit.details!).durationMinutes, 8);
   const pub = await m.courses.publishLessonAction(lesson.data!.id);
-  assert.ok(pub.ok, String(pub.error));
+  assert.ok(pub.ok, !pub.ok ? pub.error : "expected success");
   const mv = await m.courses.moveLessonAction(lesson.data!.id, "up");
-  assert.ok(mv.ok, String(mv.error));
+  assert.ok(mv.ok, !mv.ok ? mv.error : "expected success");
 
   assert.deepEqual((await rowsFor("course", courseId)).map((r) => r.action), ["course.create"]);
   assert.deepEqual((await rowsFor("course_section", section.data!.id)).map((r) => r.action), [
@@ -234,7 +234,7 @@ test("offer, booking type and availability window mutations write audit rows", a
     meetingMethod: "TO_BE_CONFIRMED",
     attendeeLimit: 1,
   });
-  assert.ok(bt.ok, String(bt.error));
+  assert.ok(bt.ok, !bt.ok ? bt.error : "expected success");
   const btId = bt.data!.id;
   const win = await m.commerce.createAvailabilityWindowAdminAction({
     bookingTypeId: btId,
@@ -242,7 +242,7 @@ test("offer, booking type and availability window mutations write audit rows", a
     startMinute: 540,
     endMinute: 1020,
   });
-  assert.ok(win.ok, String(win.error));
+  assert.ok(win.ok, !win.ok ? win.error : "expected success");
   const offer = await m.commerce.createOfferAdminAction({
     kind: "COACHING",
     bookingTypeId: btId,
@@ -252,7 +252,7 @@ test("offer, booking type and availability window mutations write audit rows", a
     alternativeCtaLabel: "Send a brief",
     alternativeCtaUrl: "#brief",
   });
-  assert.ok(offer.ok, String(offer.error));
+  assert.ok(offer.ok, !offer.ok ? offer.error : "expected success");
 
   assert.deepEqual((await rowsFor("booking_type", btId)).map((r) => r.action), ["booking_type.create"]);
   assert.deepEqual((await rowsFor("availability_window", win.data!.id)).map((r) => r.action), [

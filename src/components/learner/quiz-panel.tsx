@@ -91,7 +91,7 @@ export function QuizPanel({
     setError(null);
     try {
       const response = await submitQuizAttemptAction({ courseSlug, lessonSlug, answers });
-      if (!response.ok || !response.data) {
+      if (!response.ok) {
         setError(response.error || "Could not submit the quiz");
       } else {
         setResult(response.data);

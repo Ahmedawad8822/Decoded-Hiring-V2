@@ -1,6 +1,6 @@
 "use server";
 
-import { AppError, publicErrorMessage } from "@/lib/errors";
+import { AppError } from "@/lib/errors";
 import { toActionResult, type ActionResult } from "@/lib/action-result";
 import { requireUser } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
@@ -12,17 +12,11 @@ import {
   getPublishedCourseLessons,
 } from "@/features/courses/service";
 
-export type ActionState<T = unknown> = {
-  ok: boolean;
-  data?: T;
-  error?: string;
-};
-
 /** Learner FREE enrollment — authenticated user, idempotent. */
 export async function enrollFreeAction(
   courseId: string
-): Promise<ActionState<{ enrollmentId: string; courseSlug: string }>> {
-  try {
+): Promise<ActionResult<{ enrollmentId: string; courseSlug: string }>> {
+  return toActionResult(async () => {
     const session = await requireUser();
     const enrollment = await enrollFree(session.user.id, courseId);
     const course = await getAdminCourseById(courseId);
@@ -31,13 +25,8 @@ export async function enrollFreeAction(
       revalidatePath("/learn");
       revalidatePath("/learn/courses");
     }
-    return {
-      ok: true,
-      data: { enrollmentId: enrollment.id, courseSlug: course?.slug ?? "" },
-    };
-  } catch (err: unknown) {
-    return { ok: false, error: publicErrorMessage(err, "Enrollment failed") };
-  }
+    return { enrollmentId: enrollment.id, courseSlug: course?.slug ?? "" };
+  }, "Enrollment failed");
 }
 
 const leaveCourseSchema = z.object({
@@ -85,24 +74,19 @@ export async function restartCourseAction(
 /** Learner leaves a course: enrollment -> cancelled, record kept. */
 export async function leaveCourseAction(
   input: unknown
-): Promise<ActionState<{ courseSlug: string }>> {
-  try {
+): Promise<ActionResult<{ courseSlug: string }>> {
+  return toActionResult(async () => {
     const session = await requireUser();
-    const parsed = leaveCourseSchema.safeParse(input);
-    if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues.map((issue) => issue.message).join(", ") };
-    }
+    const parsed = leaveCourseSchema.parse(input);
     // Resolved by slug (any status — archived courses stay leaveable while
     // entitled); cancelMyEnrollment scopes the write to the caller's row.
-    const course = await getAdminCourseBySlug(parsed.data.courseSlug);
-    if (!course) return { ok: false, error: "Course not found." };
+    const course = await getAdminCourseBySlug(parsed.courseSlug);
+    if (!course) throw new AppError("not_found", "Course not found.");
     await cancelMyEnrollment(session.user.id, course.id);
     revalidatePath("/learn");
     revalidatePath("/learn/courses");
     // Layout revalidation covers the course page plus its lessons/notes children.
     revalidatePath(`/learn/courses/${course.slug}`, "layout");
-    return { ok: true, data: { courseSlug: course.slug } };
-  } catch (err: unknown) {
-    return { ok: false, error: publicErrorMessage(err, "Could not leave this course") };
-  }
+    return { courseSlug: course.slug };
+  }, "Could not leave this course");
 }

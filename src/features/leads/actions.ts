@@ -4,8 +4,13 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 import { getRequestClientIpHash } from "@/features/public-intake/rate-limit";
+import { publicErrorMessage } from "@/lib/errors";
 import { createLeadSubmission, LeadDomainError } from "./service";
-import type { LeadActionState, LeadSubmissionKind } from "./types";
+import type {
+  LeadActionState,
+  LeadSubmissionKind,
+  SubmitLeadResult,
+} from "./types";
 
 const optionalText = (maximum: number) =>
   z.preprocess(
@@ -153,7 +158,7 @@ export async function submitLandingLead(
   landingSlug: string,
   _previous: LeadActionState,
   formData: FormData,
-): Promise<LeadActionState> {
+): Promise<SubmitLeadResult> {
   const requestId = randomUUID();
 
   const { getAdminLandingPageBySlug } = await import("../landing-pages/service");
@@ -167,7 +172,7 @@ export async function submitLandingLead(
   ) {
     return {
       ok: false,
-      message: "This campaign is no longer accepting responses.",
+      error: "This campaign is no longer accepting responses.",
       requestId,
     };
   }
@@ -183,7 +188,7 @@ export async function submitLandingLead(
   if (!extra.success) {
     return {
       ok: false,
-      message: "Some details need attention before sending.",
+      error: "Some details need attention before sending.",
       requestId,
     };
   }
@@ -217,7 +222,7 @@ export async function submitLandingLead(
   if (!parsed.success) {
     return {
       ok: false,
-      message: "Some details need attention before sending.",
+      error: "Some details need attention before sending.",
       requestId,
       fieldErrors: parsed.error.flatten().fieldErrors,
     };
@@ -263,14 +268,16 @@ export async function submitLandingLead(
 
     return {
       ok: true,
-      message:
-        "Your request has been saved securely. Ahmed can review the context from the Decoded Hiring business inbox as that admin surface comes online.",
+      data: {
+        message:
+          "Your request has been saved securely. Ahmed can review the context from the Decoded Hiring business inbox as that admin surface comes online.",
+      },
     };
   } catch (error: unknown) {
     if (error instanceof LeadDomainError) {
       return {
         ok: false,
-        message:
+        error:
           error.code === "RATE_LIMITED"
             ? "Too many enquiry submissions were created in a short window. Please try again later."
             : "This submission identity is already bound to different enquiry details. Refresh the page before trying again.",
@@ -280,8 +287,10 @@ export async function submitLandingLead(
 
     return {
       ok: false,
-      message:
+      error: publicErrorMessage(
+        error,
         "Your request could not be saved safely. Please try again later.",
+      ),
       requestId,
     };
   }
@@ -293,7 +302,7 @@ export async function submitLead(
   audiencePath: string,
   _previous: LeadActionState,
   formData: FormData,
-): Promise<LeadActionState> {
+): Promise<SubmitLeadResult> {
   const requestId = randomUUID();
   const parsed = leadSchema.safeParse({
     kind,
@@ -326,7 +335,7 @@ export async function submitLead(
   if (!parsed.success) {
     return {
       ok: false,
-      message: "Some details need attention before sending.",
+      error: "Some details need attention before sending.",
       requestId,
       fieldErrors: parsed.error.flatten().fieldErrors,
     };
@@ -362,14 +371,16 @@ export async function submitLead(
 
     return {
       ok: true,
-      message:
-        "Your request has been saved securely. Ahmed can review the context from the Decoded Hiring business inbox as that admin surface comes online.",
+      data: {
+        message:
+          "Your request has been saved securely. Ahmed can review the context from the Decoded Hiring business inbox as that admin surface comes online.",
+      },
     };
   } catch (error: unknown) {
     if (error instanceof LeadDomainError) {
       return {
         ok: false,
-        message:
+        error:
           error.code === "RATE_LIMITED"
             ? "Too many enquiry submissions were created in a short window. Please try again later."
             : "This submission identity is already bound to different enquiry details. Refresh the page before trying again.",
@@ -379,8 +390,10 @@ export async function submitLead(
 
     return {
       ok: false,
-      message:
+      error: publicErrorMessage(
+        error,
         "Your request could not be saved safely. Please try again later.",
+      ),
       requestId,
     };
   }

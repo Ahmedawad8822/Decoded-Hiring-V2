@@ -8,6 +8,7 @@ import { getAdminCourseById } from "@/features/courses/service";
 import { getOfferById } from "@/features/offers/service";
 import { coursePaths, queueIndexNowPaths } from "@/lib/indexnow";
 import { requireAdmin } from "@/lib/auth";
+import type { ActionResult } from "@/lib/action-result";
 import { createCommerceAdminOperations } from "./admin-operations";
 import {
   getBookingAuditForAdmin,
@@ -52,7 +53,7 @@ async function refreshCourseSalesForOffer(id: unknown): Promise<void> {
 }
 
 async function runMutation<T>(
-  operation: () => Promise<{ ok: boolean; data?: T; error?: string }>,
+  operation: () => Promise<ActionResult<T>>,
 ) {
   const result = await operation();
   if (result.ok) {

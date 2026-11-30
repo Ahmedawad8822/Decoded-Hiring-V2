@@ -115,7 +115,7 @@ export function LandingLeadBlock({ slug }: { slug: string }) {
       <div className="hg-lead-success" role="status">
         <p className="hg-kicker">Request received</p>
         <h3>Your context has been saved.</h3>
-        <p>{state.message}</p>
+        <p>{state.data.message}</p>
       </div>
     );
   }
@@ -200,7 +200,7 @@ export function LandingLeadBlock({ slug }: { slug: string }) {
       </fieldset>
       {state && !state.ok && (
         <p className="hg-form-status hg-full" role="alert">
-          {state.message} Reference: {state.requestId.slice(0, 8)}
+          {state.error} Reference: {state.requestId.slice(0, 8)}
         </p>
       )}
       <div className="hg-actions hg-full">

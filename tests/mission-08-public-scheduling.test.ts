@@ -401,14 +401,14 @@ test("PUBLIC 08.6: booking action auto-confirms without exposing lease secrets",
 
   assert.equal(state?.ok, true);
   if (!state?.ok) return;
-  assert.equal(state.timezone, "UTC");
-  assert.equal("ownerToken" in state, false);
+  assert.equal(state.data.timezone, "UTC");
+  assert.equal("ownerToken" in state.data, false);
 
   const db = await getDb();
   const stored = await db
     .select()
     .from(bookings)
-    .where(eq(bookings.id, state.bookingId))
+    .where(eq(bookings.id, state.data.bookingId))
     .get();
   assert.equal(stored?.status, "CONFIRMED");
 });
@@ -444,7 +444,7 @@ test("PUBLIC 08.6: lost-response retry returns the same confirmed booking", asyn
   assert.equal(first?.ok, true);
   assert.equal(retry?.ok, true);
   if (!first?.ok || !retry?.ok) return;
-  assert.equal(retry.bookingId, first.bookingId);
+  assert.equal(retry.data.bookingId, first.data.bookingId);
 });
 
 test("PUBLIC 08.6: requestKey retry cannot silently adopt edited requester intent", async () => {

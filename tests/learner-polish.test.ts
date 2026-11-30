@@ -214,7 +214,7 @@ test("sequential: Studio toggle persists and writes an admin audit row", async (
   const { course } = await makeCourse();
   cookieHeader = adminCookie;
   const res = await courseActions.updateCourseAction({ id: course.id, sequential: true });
-  assert.equal(res.ok, true, String(res.error));
+  assert.equal(res.ok, true, !res.ok ? res.error : "expected success");
   const db = await getDb();
   const row = await db.select().from(courses).where(eq(courses.id, course.id)).get();
   assert.equal(row?.sequential, true);

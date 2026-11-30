@@ -86,5 +86,5 @@ test("completion action rejects anonymous callers without returning a destinatio
   const result = await markLessonCompleteAction("unowned-enrollment", "unknown-lesson");
   assert.equal(result.ok, false);
   assert.match(result.error!, /Unauthorized/);
-  assert.equal(result.data, undefined);
+  assert.ok(!("data" in result));
 });
