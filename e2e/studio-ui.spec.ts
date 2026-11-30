@@ -19,7 +19,9 @@ test("Home is private, then exposes the real workspace and quick actions", async
   await expect(page.getByRole("region", { name: "Studio overview" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Recent activity" })).toBeVisible();
   await page.getByRole("link", { name: "New guide", exact: true }).click();
-  await expect(page.getByLabel(/^Title/)).toBeVisible();
+  // First visit compiles the editor route cold in dev; give it the same
+  // allowance other cold-compile steps use.
+  await expect(page.getByLabel(/^Title/)).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".bi-body textarea")).toBeVisible();
 });
 
