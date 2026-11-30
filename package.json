@@ -33,7 +33,8 @@
     "edge:health": "tsx scripts/edge-health.ts",
     "perf:sessions": "tsx scripts/remote-sessions.ts",
     "perf:lighthouse": "tsx scripts/lighthouse.ts",
-    "images:variants": "tsx scripts/generate-image-variants.ts"
+    "images:variants": "tsx scripts/generate-image-variants.ts",
+    "deploy:staging": "tsx scripts/build-cputest.ts && wrangler d1 migrations apply DB --env cputest --remote && opennextjs-cloudflare deploy --env cputest && npm run prewarm -- --base-url https://dh-cputest.hdv2.workers.dev"
   },
   "dependencies": {
     "better-auth": "^1.7.25",
